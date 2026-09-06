@@ -1,11 +1,12 @@
 import React, { useEffect, useState } from 'react';
-import { Settings, Download, Moon, Sun, Plus, X, LogOut, SlidersHorizontal, Layers, Edit2, Plane, FileSpreadsheet, Users, Lock as LockIcon, Maximize, Minimize, Search, UploadCloud, Check } from 'lucide-react';
+import { Settings, Download, Moon, Sun, Plus, X, LogOut, SlidersHorizontal, Layers, Edit2, Plane, FileSpreadsheet, Users, Lock as LockIcon, Maximize, Minimize, Search, UploadCloud, Check, BookOpen } from 'lucide-react';
 import { FlightStrip } from './FlightStrip';
 import { ExportModal } from './ExportModal';
 import { UserManagementModal } from './UserManagementModal';
 import { PasswordModal } from './PasswordModal';
 import { ObservationModal } from './ObservationModal';
 import { ImportModal } from './ImportModal';
+import { TutorialModal } from './TutorialModal';
 import { mockFlights } from '../data';
 import { Flight, OperationalConfig } from '../types';
 import { auth, db } from '../lib/firebase';
@@ -26,6 +27,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [showUserModal, setShowUserModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
+  const [showTutorialModal, setShowTutorialModal] = useState(false);
   const [operationMode, setOperationMode] = useState<'BOTH' | 'DEP' | 'ARR'>('BOTH');
   const [mobileOpMode, setMobileOpMode] = useState<'DEP' | 'ARR'>('DEP');
 
@@ -495,6 +497,11 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           </div>
 
           <div className="mt-auto w-full px-1 space-y-2">
+            <SidebarButton
+              icon={<BookOpen size={18} />}
+              label="TUTORIAL"
+              onClick={() => setShowTutorialModal(true)}
+            />
             <button onClick={handleLogout} className="flex flex-col items-center w-full py-2 text-on-surface-variant hover:bg-surface-container-high hover:text-error transition-colors rounded-lg cursor-pointer">
               <LogOut size={18} />
               <span className="font-data-mono text-[9px] mt-1">LOGOUT</span>
@@ -1037,6 +1044,16 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
                   </button>
 
                   <button
+                    onClick={() => { setShowTutorialModal(true); setShowSettingsModal(false); }}
+                    className="w-full p-3 bg-surface-container hover:bg-surface-container-high border border-outline-variant rounded-xl transition-colors flex items-center justify-between text-primary"
+                  >
+                    <div className="flex items-center gap-2">
+                      <BookOpen size={18} />
+                      <span className="font-label-caps text-xs font-bold">TUTORIAL E DOCUMENTAÇÃO</span>
+                    </div>
+                  </button>
+
+                  <button
                     onClick={handleLogout}
                     className="w-full p-3 bg-surface-container hover:bg-error/20 border border-outline-variant hover:border-error/50 rounded-xl transition-colors flex items-center justify-between text-error"
                   >
@@ -1384,6 +1401,9 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
       )}
       {showPasswordModal && (
         <PasswordModal onClose={() => setShowPasswordModal(false)} />
+      )}
+      {showTutorialModal && (
+        <TutorialModal onClose={() => setShowTutorialModal(false)} />
       )}
       {showObsModal && (
         <ObservationModal
