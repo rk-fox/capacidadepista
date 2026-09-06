@@ -6,9 +6,11 @@ import { Flight } from '../types';
 interface ImportModalProps {
   onClose: () => void;
   onImport: (flights: Partial<Flight>[]) => void;
+  currentAd?: string;
+  currentHiro?: boolean;
 }
 
-export function ImportModal({ onClose, onImport }: ImportModalProps) {
+export function ImportModal({ onClose, onImport, currentAd, currentHiro }: ImportModalProps) {
   const [loading, setLoading] = useState(false);
   const [previewFlights, setPreviewFlights] = useState<Partial<Flight>[] | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -21,19 +23,30 @@ export function ImportModal({ onClose, onImport }: ImportModalProps) {
       const worksheet = workbook.Sheets[firstSheetName];
       const rows = XLSX.utils.sheet_to_json(worksheet, { header: 1 }) as any[][];
 
+      const normalizeStr = (s: any) => 
+        String(s || '')
+          .trim()
+          .toLowerCase()
+          .normalize('NFD')
+          .replace(/[\u0300-\u036f]/g, '');
+
       let indicativoCol = -1;
       let equipCol = -1;
       let estCol = -1;
+      let adepCol = -1;
+      let adesCol = -1;
       let headerRowIndex = -1;
 
       for (let i = 0; i < Math.min(rows.length, 60); i++) {
         const row = rows[i];
         if (!row) continue;
         for (let j = 0; j < row.length; j++) {
-          const cell = String(row[j] || '').trim().toLowerCase();
-          if (cell === 'indicativo') indicativoCol = j;
-          if (cell === 'equip.' || cell === 'equipamento') equipCol = j;
-          if (cell === 'est.' || cell === 'esteira') estCol = j;
+          const cell = normalizeStr(row[j]);
+          if (cell === 'indicativo' || cell === 'callsign' || cell === 'call sign' || cell === 'id') indicativoCol = j;
+          if (cell === 'equip.' || cell === 'equip' || cell === 'equipamento' || cell === 'actype' || cell === 'tipo' || cell === 'acft') equipCol = j;
+          if (cell === 'est.' || cell === 'est' || cell === 'esteira' || cell === 'waketurb' || cell === 'wake') estCol = j;
+          if (cell === 'adep' || cell === 'origem' || cell === 'dep' || cell === 'ad dep' || cell === 'ad_dep' || cell.includes('adep') || cell.includes('origem')) adepCol = j;
+          if (cell === 'ades' || cell === 'destino' || cell === 'dest' || cell === 'arr' || cell === 'ad arr' || cell === 'ad_arr' || cell.includes('ades') || cell.includes('destino')) adesCol = j;
         }
         if (indicativoCol !== -1 && equipCol !== -1 && estCol !== -1) {
           headerRowIndex = i;
@@ -46,6 +59,13 @@ export function ImportModal({ onClose, onImport }: ImportModalProps) {
         equipCol = 40;
         estCol = 47;
         headerRowIndex = 34; // default based on screenshot
+        if (rows[34]) {
+          for (let j = 0; j < rows[34].length; j++) {
+            const cell = normalizeStr(rows[34][j]);
+            if (cell.includes('adep') || cell.includes('origem')) adepCol = j;
+            if (cell.includes('ades') || cell.includes('dest')) adesCol = j;
+          }
+        }
       }
 
       const flights: Partial<Flight>[] = [];
@@ -55,10 +75,15 @@ export function ImportModal({ onClose, onImport }: ImportModalProps) {
         
         const callsign = String(row[indicativoCol]).trim().toUpperCase();
         if (callsign === '' || callsign.length < 3) continue;
-        if (callsign.toLowerCase().includes('indicativo')) continue;
+        if (callsign.toLowerCase().includes('indicativo') || callsign.toLowerCase().includes('callsign')) continue;
         
         const aircraft = String(row[equipCol] || 'ZZZZ').trim().toUpperCase();
         const wakeTurbulence = String(row[estCol] || 'M').trim().toUpperCase();
+        const fileAdep = adepCol !== -1 && row[adepCol] ? String(row[adepCol]).trim().toUpperCase() : '';
+        const fileAdes = adesCol !== -1 && row[adesCol] ? String(row[adesCol]).trim().toUpperCase() : '';
+
+        // Definir aeródromo coletado e aeródromos de origem e destino
+        const ad = currentAd || fileAdep || fileAdes || '';
 
         flights.push({
           id: 'import-' + Date.now() + '-' + i,
@@ -66,9 +91,12 @@ export function ImportModal({ onClose, onImport }: ImportModalProps) {
           aircraft,
           wakeTurbulence,
           type: 'HOLD',
-          airport: '',
+          airport: ad,
+          adep: fileAdep,
+          ades: fileAdes,
           level: '',
-          route: ''
+          route: '',
+          hiro: currentHiro ?? false
         });
       }
       setPreviewFlights(flights);
@@ -154,6 +182,8 @@ export function ImportModal({ onClose, onImport }: ImportModalProps) {
                         <th className="p-2 text-on-surface-variant">Indicativo</th>
                         <th className="p-2 text-on-surface-variant">Equip.</th>
                         <th className="p-2 text-on-surface-variant">Esteira</th>
+                        <th className="p-2 text-on-surface-variant">ADEP</th>
+                        <th className="p-2 text-on-surface-variant">ADES</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-outline-variant/30">
@@ -162,6 +192,8 @@ export function ImportModal({ onClose, onImport }: ImportModalProps) {
                           <td className="p-2 font-bold text-primary">{f.callsign}</td>
                           <td className="p-2">{f.aircraft}</td>
                           <td className="p-2">{f.wakeTurbulence}</td>
+                          <td className="p-2 text-on-surface-variant">{f.adep || '-'}</td>
+                          <td className="p-2 text-on-surface-variant">{f.ades || '-'}</td>
                         </tr>
                       ))}
                     </tbody>

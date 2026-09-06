@@ -1,10 +1,12 @@
 import React, { useState } from 'react';
-import { X, FileSpreadsheet, Download, Copy, Check, Search, Filter, RefreshCw, Trash2, AlertTriangle } from 'lucide-react';
+import { X, FileSpreadsheet, Download, Copy, Check, Search, Filter, RefreshCw, Trash2, AlertTriangle, Pencil } from 'lucide-react';
 import { Flight } from '../types';
+import { EditFlightModal } from './EditFlightModal';
 
 interface ExportModalProps {
   onClose: () => void;
   flights: Flight[];
+  currentAd?: string;
   onUpdateFlight?: (id: string, field: string | Partial<Flight>, value?: any) => void;
   onDeleteFlight?: (id: string) => void;
   onClearFlights?: (ids: string[]) => void;
@@ -36,13 +38,14 @@ function getDiffSecs(start?: number, end?: number) {
   return Math.floor((end - start) / 1000).toString();
 }
 
-export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, onClearFlights }: ExportModalProps) {
+export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDeleteFlight, onClearFlights }: ExportModalProps) {
   const [filterMode, setFilterMode] = useState<'FINISHED' | 'ALL'>('FINISHED');
   const [opFilter, setOpFilter] = useState<'ALL' | 'DEP' | 'ARR'>('ALL');
   const [searchQuery, setSearchQuery] = useState('');
   const [exportFormat, setExportFormat] = useState<'DEFAULT' | 'DETAILED'>('DEFAULT');
   const [copied, setCopied] = useState(false);
   const [flightToDelete, setFlightToDelete] = useState<Flight | null>(null);
+  const [flightToEdit, setFlightToEdit] = useState<Flight | null>(null);
   const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   // Filter flights based on mode and search
@@ -71,11 +74,11 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
     const isDep = f.type === 'DEP';
     const isArr = f.type === 'ARR';
 
-    const taxi = isDep 
-      ? (f.taxiwayIn || f.taxiway || '') 
-      : isArr 
-      ? (f.taxiwayOut || f.taxiway || '') 
-      : (f.taxiway || '');
+    const taxi = isDep
+      ? (f.taxiwayIn || f.taxiway || '')
+      : isArr
+        ? (f.taxiwayOut || f.taxiway || '')
+        : (f.taxiway || '');
 
     const ingresso = isDep ? getDiffSecs(f.inicioTime, f.ingressoTime) : '';
     const prevToCorrida = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
@@ -110,6 +113,8 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
     }
     obs = parts.join(' | ');
 
+    const hiro = f.hiro ? 'SIM' : 'NÃO';
+
     return {
       indicativo: f.callsign || '',
       tipo: f.aircraft || '',
@@ -125,6 +130,7 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
       faf1,
       faf,
       topp,
+      hiro,
       obs
     };
   };
@@ -137,13 +143,18 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
 
   const detailedHeaders = [
     'Indicativo', 'Tipo', 'Esteira', 'AD', 'RWY', 'Táxi', 'Operação',
-    'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'OBS'
+    'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'HIRO', 'OBS'
   ];
+
 
   const getDefaultFormatData = (f: Flight) => {
     const isDep = f.type === 'DEP';
     const isArr = f.type === 'ARR';
     const d = getRowData(f);
+
+    const flightAd = f.airport || currentAd || '';
+    const adep = isDep ? (f.adep || flightAd) : (f.adep || '');
+    const ades = isArr ? (f.ades || flightAd) : (f.ades || '');
 
     return [
       f.callsign || '',
@@ -152,8 +163,8 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
       isArr ? formatDateTime(f.pLivreTime) : '',
       f.aircraft || '',
       f.wakeTurbulence || '',
-      isDep ? (f.airport || '') : '',
-      isArr ? (f.airport || '') : '',
+      adep,
+      ades,
       'G',
       f.type || '',
       f.runway || '',
@@ -196,6 +207,7 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
           d.faf1,
           d.faf,
           d.topp,
+          d.hiro,
           `"${d.obs.replace(/"/g, '""')}"`
         ];
       }
@@ -210,7 +222,7 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.setAttribute('href', url);
-    link.setAttribute('download', `planilha_trafegos_atc_${new Date().toISOString().slice(0,10)}.csv`);
+    link.setAttribute('download', `planilha_trafegos_atc_${new Date().toISOString().slice(0, 10)}.csv`);
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -227,7 +239,7 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
         const d = getRowData(f);
         return [
           d.indicativo, d.tipo, d.esteira, d.ad, d.rwy, d.taxi, d.operacao,
-          d.ingresso, d.corrida, d.topd, d.faf2, d.faf1, d.faf, d.topp, d.obs
+          d.ingresso, d.corrida, d.topd, d.faf2, d.faf1, d.faf, d.topp, d.hiro, d.obs
         ].join("\t");
       }
     });
@@ -241,8 +253,8 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
 
   return (
     <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/75 backdrop-blur-md p-2 sm:p-4">
-      <div className="w-full max-w-7xl h-[92vh] bg-surface-bright rounded-2xl sm:rounded-3xl shadow-2xl border border-outline-variant overflow-hidden flex flex-col">
-        
+      <div className="w-full max-w-[1480px] h-[92vh] bg-surface-bright rounded-2xl sm:rounded-3xl shadow-2xl border border-outline-variant overflow-hidden flex flex-col">
+
         {/* Header */}
         <div className="p-4 sm:p-6 border-b border-outline-variant bg-surface-container-lowest flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 shrink-0">
           <div>
@@ -266,40 +278,37 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
             <div className="flex items-center bg-surface-container p-1 rounded-xl border border-outline-variant mr-2">
               <button
                 onClick={() => setExportFormat('DEFAULT')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${
-                  exportFormat === 'DEFAULT'
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${exportFormat === 'DEFAULT'
                     ? 'bg-primary text-on-primary shadow-sm'
                     : 'text-on-surface-variant hover:text-primary'
-                }`}
+                  }`}
               >
                 Padrão
               </button>
               <button
                 onClick={() => setExportFormat('DETAILED')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${
-                  exportFormat === 'DETAILED'
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${exportFormat === 'DETAILED'
                     ? 'bg-primary text-on-primary shadow-sm'
                     : 'text-on-surface-variant hover:text-primary'
-                }`}
+                  }`}
               >
                 Detalhado
               </button>
             </div>
 
-            <button 
+            <button
               onClick={handleCopyClipboard}
-              className={`px-3 py-2 rounded-xl text-xs font-bold font-label-caps flex items-center gap-2 transition-all cursor-pointer ${
-                copied 
-                  ? 'bg-functional-dep text-white' 
+              className={`px-3 py-2 rounded-xl text-xs font-bold font-label-caps flex items-center gap-2 transition-all cursor-pointer ${copied
+                  ? 'bg-functional-dep text-white'
                   : 'bg-surface-container hover:bg-surface-container-high border border-outline-variant text-on-surface'
-              }`}
+                }`}
               title="Copiar dados para colar no Excel/Google Sheets"
             >
               {copied ? <Check size={16} /> : <Copy size={16} />}
               <span>{copied ? 'Copiado!' : 'Copiar Tabela'}</span>
             </button>
 
-            <button 
+            <button
               onClick={handleExportCSV}
               className="px-4 py-2 bg-primary text-on-primary hover:opacity-90 rounded-xl text-xs font-bold font-label-caps flex items-center gap-2 transition-all cursor-pointer shadow-md shadow-primary/20"
             >
@@ -307,8 +316,8 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
               <span>Baixar Excel / CSV</span>
             </button>
 
-            <button 
-              onClick={onClose} 
+            <button
+              onClick={onClose}
               className="p-2 bg-surface-container hover:bg-surface-container-high rounded-full text-on-surface-variant transition-colors cursor-pointer ml-2"
             >
               <X size={20} />
@@ -323,21 +332,19 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
             <div className="flex items-center bg-surface-container p-1 rounded-xl border border-outline-variant">
               <button
                 onClick={() => setFilterMode('FINISHED')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${
-                  filterMode === 'FINISHED'
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${filterMode === 'FINISHED'
                     ? 'bg-primary text-on-primary shadow-sm'
                     : 'text-on-surface-variant hover:text-primary'
-                }`}
+                  }`}
               >
                 Apenas Finalizados
               </button>
               <button
                 onClick={() => setFilterMode('ALL')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${
-                  filterMode === 'ALL'
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${filterMode === 'ALL'
                     ? 'bg-primary text-on-primary shadow-sm'
                     : 'text-on-surface-variant hover:text-primary'
-                }`}
+                  }`}
               >
                 Todos os Tráfegos
               </button>
@@ -347,31 +354,28 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
             <div className="flex items-center bg-surface-container p-1 rounded-xl border border-outline-variant">
               <button
                 onClick={() => setOpFilter('ALL')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${
-                  opFilter === 'ALL'
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${opFilter === 'ALL'
                     ? 'bg-secondary-container text-on-secondary-container'
                     : 'text-on-surface-variant hover:text-primary'
-                }`}
+                  }`}
               >
                 TODOS
               </button>
               <button
                 onClick={() => setOpFilter('DEP')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${
-                  opFilter === 'DEP'
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${opFilter === 'DEP'
                     ? 'bg-functional-dep text-white'
                     : 'text-on-surface-variant hover:text-primary'
-                }`}
+                  }`}
               >
                 DEP
               </button>
               <button
                 onClick={() => setOpFilter('ARR')}
-                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${
-                  opFilter === 'ARR'
+                className={`px-2.5 py-1.5 rounded-lg text-xs font-bold font-label-caps transition-all cursor-pointer ${opFilter === 'ARR'
                     ? 'bg-functional-arr text-white'
                     : 'text-on-surface-variant hover:text-primary'
-                }`}
+                  }`}
               >
                 ARR
               </button>
@@ -382,9 +386,9 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
           <div className="flex items-center gap-2 flex-1 max-w-md min-w-[220px]">
             <div className="relative flex-1">
               <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-on-surface-variant opacity-60" />
-              <input 
-                type="text" 
-                placeholder="Buscar indicativo, ACFT, RWY..." 
+              <input
+                type="text"
+                placeholder="Buscar indicativo, ACFT, RWY..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
                 className="w-full bg-surface-container border border-outline-variant rounded-xl pl-9 pr-3 py-1.5 text-xs font-data-mono outline-none focus:border-primary transition-colors text-on-surface"
@@ -415,15 +419,15 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
               <FileSpreadsheet size={48} className="mb-3 opacity-30 text-primary" />
               <p className="font-bold text-base text-on-surface mb-1">Nenhum tráfego encontrado</p>
               <p className="text-xs">
-                {filterMode === 'FINISHED' 
-                  ? 'Processe e finalize as strips na tela principal para popular este registro.' 
+                {filterMode === 'FINISHED'
+                  ? 'Processe e finalize as strips na tela principal para popular este registro.'
                   : 'Nenhum registro corresponde aos filtros selecionados.'}
               </p>
             </div>
           ) : (
-            <div className="min-w-[1150px] border-b border-outline-variant">
+            <div className="min-w-[1250px] border-b border-outline-variant">
               {/* Table Header */}
-              <div className="sticky top-0 z-10 bg-surface-container-highest border-b border-outline-variant grid grid-cols-[100px_60px_60px_50px_50px_50px_75px_75px_75px_75px_75px_75px_75px_75px_200px_60px] font-bold text-primary uppercase text-[11px] py-2.5 px-3 tracking-wider shadow-sm">
+              <div className="sticky top-0 z-10 bg-surface-container-highest border-b border-outline-variant grid grid-cols-[100px_60px_60px_50px_50px_50px_75px_75px_75px_75px_75px_75px_75px_75px_55px_200px_85px] font-bold text-primary uppercase text-[11px] py-2.5 px-3 tracking-wider shadow-sm">
                 <div>Indicativo</div>
                 <div>Tipo</div>
                 <div>Esteira</div>
@@ -438,6 +442,7 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
                 <div>FAF1</div>
                 <div>FAF</div>
                 <div>TOPP</div>
+                <div>HIRO</div>
                 <div>OBS</div>
                 <div className="text-center">AÇÃO</div>
               </div>
@@ -450,11 +455,10 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
                   const isArr = f.type === 'ARR';
 
                   return (
-                    <div 
+                    <div
                       key={f.id}
-                      className={`grid grid-cols-[100px_60px_60px_50px_50px_50px_75px_75px_75px_75px_75px_75px_75px_75px_200px_60px] items-center py-2.5 px-3 hover:bg-surface-container-high/60 transition-colors ${
-                        idx % 2 === 0 ? 'bg-surface/40' : 'bg-surface-container-lowest/30'
-                      }`}
+                      className={`grid grid-cols-[100px_60px_60px_50px_50px_50px_75px_75px_75px_75px_75px_75px_75px_75px_55px_200px_85px] items-center py-2.5 px-3 hover:bg-surface-container-high/60 transition-colors ${idx % 2 === 0 ? 'bg-surface/40' : 'bg-surface-container-lowest/30'
+                        }`}
                     >
                       {/* Indicativo */}
                       <div className="font-bold text-primary text-[13px]">
@@ -488,13 +492,12 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
 
                       {/* Operação */}
                       <div>
-                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${
-                          isDep 
-                            ? 'bg-functional-dep/20 text-functional-dep border border-functional-dep/30' 
-                            : isArr 
-                            ? 'bg-functional-arr/20 text-functional-arr border border-functional-arr/30' 
-                            : 'bg-surface-container text-on-surface-variant'
-                        }`}>
+                        <span className={`px-2 py-0.5 rounded text-[10px] font-bold ${isDep
+                            ? 'bg-functional-dep/20 text-functional-dep border border-functional-dep/30'
+                            : isArr
+                              ? 'bg-functional-arr/20 text-functional-arr border border-functional-arr/30'
+                              : 'bg-surface-container text-on-surface-variant'
+                          }`}>
                           {d.operacao}
                         </span>
                       </div>
@@ -534,6 +537,16 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
                         {d.topp ? `${d.topp}s` : ''}
                       </div>
 
+                      {/* HIRO */}
+                      <div>
+                        <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${d.hiro === 'SIM'
+                            ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/30'
+                            : 'text-on-surface-variant/60'
+                          }`}>
+                          {d.hiro}
+                        </span>
+                      </div>
+
                       {/* OBS */}
                       <div className="text-on-surface font-medium text-xs truncate pr-2" title={d.obs || ''}>
                         {d.obs ? (
@@ -556,6 +569,13 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
                             <RefreshCw size={14} />
                           </button>
                         )}
+                        <button
+                          onClick={() => setFlightToEdit(f)}
+                          className="p-1 hover:bg-primary/20 rounded text-on-surface-variant hover:text-primary transition-colors cursor-pointer"
+                          title="Editar Registro"
+                        >
+                          <Pencil size={14} />
+                        </button>
                         <button
                           onClick={() => setFlightToDelete(f)}
                           className="p-1 hover:bg-error/20 rounded text-on-surface-variant hover:text-error transition-colors cursor-pointer"
@@ -587,7 +607,7 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
           </div>
 
           <div className="flex items-center gap-2">
-            <button 
+            <button
               onClick={onClose}
               className="px-4 py-2 bg-surface-container border border-outline-variant text-on-surface font-bold rounded-xl hover:bg-surface-container-high transition-all cursor-pointer"
             >
@@ -671,6 +691,19 @@ export function ExportModal({ onClose, flights, onUpdateFlight, onDeleteFlight, 
             </div>
           </div>
         </div>
+      )}
+
+      {/* Edit Flight Modal */}
+      {flightToEdit && (
+        <EditFlightModal
+          flight={flightToEdit}
+          onClose={() => setFlightToEdit(null)}
+          onSave={(id, updates) => {
+            if (onUpdateFlight) {
+              onUpdateFlight(id, updates);
+            }
+          }}
+        />
       )}
 
     </div>

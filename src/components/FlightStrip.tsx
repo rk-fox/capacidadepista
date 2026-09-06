@@ -22,7 +22,8 @@ function EditableField({ value, onChange, className }: { value: string, onChange
     <input 
       value={value}
       onChange={(e) => onChange(e.target.value.toUpperCase())}
-      onFocus={() => onChange('')}
+      onFocus={(e) => e.target.select()}
+      onClick={(e) => (e.target as HTMLInputElement).select()}
       className={`bg-transparent outline-none m-0 p-0 uppercase ${className}`}
       style={{ width: `${Math.max(1, value.length)}ch` }}
     />

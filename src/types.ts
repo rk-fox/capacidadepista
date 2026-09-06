@@ -5,6 +5,8 @@ export interface Flight {
   callsign: string;
   type: FlightType;
   airport: string;
+  adep?: string;
+  ades?: string;
   squawk: string;
   aircraft: string;
   wakeTurbulence?: string;
@@ -27,6 +29,23 @@ export interface Flight {
   pLivreTime?: number;
   finished?: boolean;
   observacao?: string;
+  hiro?: boolean;
+  assignedAt?: number;
+  createdAt?: number;
+}
+
+export interface OperationalConfig {
+  ad: string;
+  rwys: string[];
+  activeRwyDep: string;
+  activeRwyArr: string;
+  twys: string[];
+  activeTwyDep: string;
+  activeTwyArr: string;
+  fafs: string[];
+  hiro: boolean;
+  updatedAt?: number;
+  updatedBy?: string;
 }
 
 export interface SystemStatus {
@@ -45,3 +64,4 @@ export interface SystemStatus {
     message: string;
   }[];
 }
+
