@@ -244,25 +244,32 @@ export function FlightStrip({
           <div className="flex flex-row justify-between items-center min-h-[44px] gap-0.5 overflow-x-auto scrollbar-hide px-0.5">
             {depCheckpoints.map((cp, idx) => {
                let prevTime: number | undefined;
-               let isFirstFilled = true;
                for (let i = 0; i < idx; i++) {
                  if (flight[depCheckpoints[i].key as keyof Flight]) {
                    prevTime = flight[depCheckpoints[i].key as keyof Flight] as number;
-                   isFirstFilled = false;
                  }
                }
                
                const myTime = flight[cp.key as keyof Flight] as number | undefined;
                const displayValue = myTime 
-                 ? (isFirstFilled ? formatHHMMSS(myTime) : formatDiff(prevTime, myTime)) 
-                 : (isFirstFilled ? '--:--:--' : '---s');
+                 ? (idx === 0 ? formatHHMMSS(myTime) : formatDiff(prevTime, myTime)) 
+                 : (idx === 0 ? '--:--:--' : '---s');
+
+               const isDepDisabled = cp.key !== 'inicioTime' && !flight.inicioTime;
 
                return (
                  <div 
                    key={cp.key}
-                   className="flex flex-col rounded px-1 py-1.5 transition-colors whitespace-nowrap text-center flex-1 cursor-pointer hover:bg-surface-container-high"
+                   className={`flex flex-col rounded px-1 py-1.5 transition-colors whitespace-nowrap text-center flex-1 ${
+                     isDepDisabled 
+                       ? 'opacity-40 cursor-not-allowed' 
+                       : 'cursor-pointer hover:bg-surface-container-high'
+                   }`}
+                   title={isDepDisabled ? 'Requer INÍCIO marcado' : undefined}
                    onClick={(e) => {
                      e.stopPropagation();
+                     if (isDepDisabled) return;
+
                      const updates: any = { [cp.key]: Date.now() };
                      for (let i = idx + 1; i < depCheckpoints.length; i++) {
                        updates[depCheckpoints[i].key] = undefined;
@@ -289,6 +296,9 @@ export function FlightStrip({
                 const nextIndex = lastFilledIndex + 1;
                 if (nextIndex < depCheckpoints.length) {
                   const nextCp = depCheckpoints[nextIndex];
+                  if (nextCp.key !== 'inicioTime' && !flight.inicioTime) {
+                    return;
+                  }
                   handleUpdate(nextCp.key, Date.now());
                 } else if (!flight.finished) {
                   handleUpdate('finished', true);
