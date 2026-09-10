@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Settings, Download, Moon, Sun, Plus, X, LogOut, SlidersHorizontal, Layers, Edit2, Plane, FileSpreadsheet, Users, Lock as LockIcon, Maximize, Minimize, Search, UploadCloud, Check, BookOpen, Zap, Clock } from 'lucide-react';
+import { Settings, Download, Moon, Sun, Plus, X, LogOut, SlidersHorizontal, Layers, Edit2, Plane, FileSpreadsheet, Users, Lock as LockIcon, Maximize, Minimize, Search, UploadCloud, Check, BookOpen, Zap, Clock, Wifi, WifiOff, RefreshCw } from 'lucide-react';
 import { FlightStrip } from './FlightStrip';
 import { ExportModal } from './ExportModal';
 import { UserManagementModal } from './UserManagementModal';
@@ -12,6 +12,7 @@ import { Flight, OperationalConfig } from '../types';
 import { auth, db } from '../lib/firebase';
 import { signOut } from 'firebase/auth';
 import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, writeBatch, deleteField } from 'firebase/firestore';
+import { useOfflineStatus } from '../lib/offlineManager';
 
 function parseTimeToMinutes(str: string): number | null {
   if (!str) return null;
@@ -39,6 +40,16 @@ interface DashboardProps {
 const LOCAL_CONFIG_KEY = 'cgna_operational_config';
 
 export function Dashboard({ theme, toggleTheme }: DashboardProps) {
+  const {
+    isOnline,
+    isForcedOffline,
+    isSyncing,
+    lastSyncAt,
+    syncSuccess,
+    setForcedOffline,
+    syncNow,
+  } = useOfflineStatus();
+
   const [time, setTime] = useState<string>('');
   const [showExportModal, setShowExportModal] = useState(false);
   const [showImportModal, setShowImportModal] = useState(false);
@@ -508,6 +519,51 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
               {theme === 'dark' ? <Sun size={18} /> : <Moon size={18} />}
             </button>
           </div>
+
+          {/* Offline / Connectivity Indicator */}
+          <button
+            onClick={() => setShowSettingsModal(true)}
+            className={`flex items-center gap-1.5 px-2 py-0.5 sm:px-2.5 sm:py-1 rounded-full text-[10px] font-label-caps font-bold transition-all cursor-pointer border ${
+              isSyncing
+                ? 'bg-blue-500/15 border-blue-500/40 text-blue-400'
+                : isForcedOffline || !isOnline
+                ? 'bg-amber-500/15 border-amber-500/40 text-amber-400'
+                : 'bg-emerald-500/10 border-emerald-500/30 text-emerald-400'
+            }`}
+            title={
+              isSyncing
+                ? 'Sincronizando coletas com a nuvem...'
+                : isForcedOffline
+                ? 'Modo Campo Ativo (Desconectado da nuvem - gravando localmente no aparelho)'
+                : !isOnline
+                ? 'Sem conexão de internet (Gravando localmente no aparelho)'
+                : 'Online (Nuvem conectada e sincronizada)'
+            }
+          >
+            {isSyncing ? (
+              <div className="flex items-center gap-1 text-blue-400">
+                <RefreshCw size={11} className="animate-spin" />
+                <span className="hidden sm:inline">SINCRONIZANDO</span>
+              </div>
+            ) : isForcedOffline ? (
+              <div className="flex items-center gap-1 text-amber-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                <WifiOff size={11} />
+                <span className="hidden sm:inline">CAMPO</span>
+              </div>
+            ) : !isOnline ? (
+              <div className="flex items-center gap-1 text-amber-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-amber-400 animate-pulse" />
+                <WifiOff size={11} />
+                <span className="hidden sm:inline">OFFLINE</span>
+              </div>
+            ) : (
+              <div className="flex items-center gap-1 text-emerald-400">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                <span className="hidden sm:inline">ONLINE</span>
+              </div>
+            )}
+          </button>
 
           <button
             onClick={toggleFullscreen}
@@ -1131,6 +1187,65 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
                       <UploadCloud size={18} className="text-primary" />
                       <span className="font-label-caps text-xs font-bold">IMPORTAR TRÁFEGOS</span>
                     </div>
+                  </button>
+
+                  <div className="pt-2"></div>
+                  <label className="text-xs font-label-caps text-on-surface-variant font-bold tracking-wider flex items-center justify-between">
+                    <span>OPERAÇÃO E SINCRONIZAÇÃO OFFLINE</span>
+                    {lastSyncAt && (
+                      <span className="text-[10px] font-data-mono font-normal opacity-70">
+                        Último sync: {new Date(lastSyncAt).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}
+                      </span>
+                    )}
+                  </label>
+
+                  {/* Toggle: Modo Campo (Forçar Offline) */}
+                  <div className="p-3 bg-surface-container border border-outline-variant rounded-xl space-y-2">
+                    <div 
+                      className="flex items-center justify-between cursor-pointer select-none" 
+                      onClick={() => setForcedOffline(!isForcedOffline)}
+                    >
+                      <div className="pr-2">
+                        <div className="text-xs font-label-caps font-bold text-on-surface flex items-center gap-2">
+                          <WifiOff size={15} className={isForcedOffline ? "text-amber-400" : "text-on-surface-variant"} />
+                          <span>MODO CAMPO (FORÇAR OFFLINE)</span>
+                        </div>
+                        <div className="text-[10px] text-on-surface-variant leading-tight mt-1">
+                          Desconecta da nuvem para operar em pistas/hangares com sinal oscilante. Todas as coletas são salvas instantaneamente no aparelho.
+                        </div>
+                      </div>
+                      <div className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors shrink-0 ${isForcedOffline ? 'bg-amber-500 justify-end' : 'bg-surface-container-highest justify-start border border-outline-variant'}`}>
+                        <div className={`w-4 h-4 rounded-full transition-transform ${isForcedOffline ? 'bg-black' : 'bg-on-surface-variant'}`} />
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* Button: Sincronizar Manualmente */}
+                  <button
+                    onClick={async () => {
+                      await syncNow();
+                    }}
+                    disabled={isSyncing}
+                    className={`w-full p-3 border rounded-xl transition-all flex items-center justify-between cursor-pointer ${
+                      isSyncing 
+                        ? 'bg-blue-500/15 border-blue-500/40 text-blue-400 cursor-wait'
+                        : syncSuccess 
+                        ? 'bg-emerald-500/15 border-emerald-500/50 text-emerald-400' 
+                        : 'bg-surface-container hover:bg-surface-container-high border-outline-variant text-primary'
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5">
+                      <RefreshCw size={18} className={isSyncing ? "animate-spin text-blue-400" : syncSuccess ? "text-emerald-400" : "text-primary"} />
+                      <div className="text-left">
+                        <div className="font-label-caps text-xs font-bold">
+                          {isSyncing ? 'SINCRONIZANDO COM A NUVEM...' : syncSuccess ? 'SINCRONIZAÇÃO CONCLUÍDA!' : 'SINCRONIZAR MANUALMENTE'}
+                        </div>
+                        <div className="text-[10px] text-on-surface-variant">
+                          {isSyncing ? 'Enviando coletas pendentes...' : syncSuccess ? 'Todos os dados salvos na nuvem com sucesso' : 'Reconectar e enviar todas as coletas locais para a nuvem'}
+                        </div>
+                      </div>
+                    </div>
+                    <Wifi size={16} className={isOnline && !isForcedOffline ? "text-emerald-400" : "text-on-surface-variant"} />
                   </button>
 
                   <div className="pt-2"></div>

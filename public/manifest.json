@@ -1,0 +1,25 @@
+{
+  "name": "Sistema de Coletas - Capacidade ATC",
+  "short_name": "Coletas CGNA",
+  "description": "Sistema Operacional de Coletas e Cronometragem de Capacidade de Pista - CGNA",
+  "start_url": "/",
+  "id": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0B132B",
+  "theme_color": "#0B132B",
+  "icons": [
+    {
+      "src": "/cgna.png",
+      "sizes": "192x192 512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
