@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Settings, Download, Moon, Sun, Plus, X, LogOut, SlidersHorizontal, Layers, Edit2, Plane, FileSpreadsheet, Users, Lock as LockIcon, Maximize, Minimize, Search, UploadCloud, Check, BookOpen } from 'lucide-react';
+import { Settings, Download, Moon, Sun, Plus, X, LogOut, SlidersHorizontal, Layers, Edit2, Plane, FileSpreadsheet, Users, Lock as LockIcon, Maximize, Minimize, Search, UploadCloud, Check, BookOpen, Zap, Clock } from 'lucide-react';
 import { FlightStrip } from './FlightStrip';
 import { ExportModal } from './ExportModal';
 import { UserManagementModal } from './UserManagementModal';
@@ -12,6 +12,24 @@ import { Flight, OperationalConfig } from '../types';
 import { auth, db } from '../lib/firebase';
 import { signOut } from 'firebase/auth';
 import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, writeBatch, deleteField } from 'firebase/firestore';
+
+function parseTimeToMinutes(str: string): number | null {
+  if (!str) return null;
+  const clean = str.replace(/\D/g, '');
+  if (clean.length === 4) {
+    const h = parseInt(clean.slice(0, 2), 10);
+    const m = parseInt(clean.slice(2, 4), 10);
+    if (h >= 0 && h < 24 && m >= 0 && m < 60) return h * 60 + m;
+  } else if (clean.length === 3) {
+    const h = parseInt(clean.slice(0, 1), 10);
+    const m = parseInt(clean.slice(1, 3), 10);
+    if (h >= 0 && h < 24 && m >= 0 && m < 60) return h * 60 + m;
+  } else if (clean.length === 1 || clean.length === 2) {
+    const h = parseInt(clean, 10);
+    if (h >= 0 && h < 24) return h * 60;
+  }
+  return null;
+}
 
 interface DashboardProps {
   theme: 'dark' | 'light';
@@ -34,7 +52,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
   const [flights, setFlights] = useState<Flight[]>([]);
   const [showMoveModal, setShowMoveModal] = useState<string | null>(null);
   const [showObsModal, setShowObsModal] = useState<string | null>(null);
-  const [activeAsideModal, setActiveAsideModal] = useState<'AD' | 'RWY' | 'TWY' | 'FAF' | null>(null);
+  const [activeAsideModal, setActiveAsideModal] = useState<'AD' | 'RWY' | 'TWY' | 'FAF' | 'HIRO' | null>(null);
   const [holdSearchQuery, setHoldSearchQuery] = useState('');
 
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -82,6 +100,9 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
 
   const [fafs, setFafs] = useState<string[]>(initialConfig.fafs || ['', '', '']);
   const [hiro, setHiro] = useState<boolean>(initialConfig.hiro ?? false);
+  const [hiroSchedule, setHiroSchedule] = useState<{ enabled: boolean; startTime: string; endTime: string }>(
+    initialConfig.hiroSchedule || { enabled: false, startTime: '1000', endTime: '1300' }
+  );
 
   // Temporary state for editing in aside modals
   const [tempAd, setTempAd] = useState('');
@@ -92,8 +113,11 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
   const [tempTwyDep, setTempTwyDep] = useState('');
   const [tempTwyArr, setTempTwyArr] = useState('');
   const [tempFafs, setTempFafs] = useState<string[]>([]);
+  const [tempHiroAuto, setTempHiroAuto] = useState<boolean>(false);
+  const [tempHiroStart, setTempHiroStart] = useState<string>('1000');
+  const [tempHiroEnd, setTempHiroEnd] = useState<string>('1300');
 
-  const openAsideModal = (modal: 'AD' | 'RWY' | 'TWY' | 'FAF') => {
+  const openAsideModal = (modal: 'AD' | 'RWY' | 'TWY' | 'FAF' | 'HIRO') => {
     if (modal === 'AD') setTempAd(ad);
     if (modal === 'RWY') {
       setTempRwys([...rwys, '', '', '', ''].slice(0, 4));
@@ -106,6 +130,11 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
       setTempTwyArr(activeTwyArr);
     }
     if (modal === 'FAF') setTempFafs([...fafs]);
+    if (modal === 'HIRO') {
+      setTempHiroAuto(hiroSchedule?.enabled ?? false);
+      setTempHiroStart(hiroSchedule?.startTime || '1000');
+      setTempHiroEnd(hiroSchedule?.endTime || '1300');
+    }
     setActiveAsideModal(modal);
   };
 
@@ -121,6 +150,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
         activeTwyArr: partial.activeTwyArr !== undefined ? partial.activeTwyArr : activeTwyArr,
         fafs: partial.fafs !== undefined ? partial.fafs : fafs,
         hiro: partial.hiro !== undefined ? partial.hiro : hiro,
+        hiroSchedule: partial.hiroSchedule !== undefined ? partial.hiroSchedule : hiroSchedule,
         updatedAt: Date.now(),
         updatedBy: auth.currentUser?.email || 'OPERATOR'
       };
@@ -146,6 +176,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
         if (data.activeTwyArr !== undefined) setActiveTwyArr(data.activeTwyArr);
         if (data.fafs) setFafs(data.fafs);
         if (data.hiro !== undefined) setHiro(data.hiro);
+        if (data.hiroSchedule !== undefined) setHiroSchedule(data.hiroSchedule);
 
         localStorage.setItem(LOCAL_CONFIG_KEY, JSON.stringify(data));
       } else {
@@ -159,7 +190,8 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           activeTwyDep,
           activeTwyArr,
           fafs,
-          hiro
+          hiro,
+          hiroSchedule
         });
       }
     });
@@ -217,10 +249,61 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
     persistOperationalConfig({ hiro: nextVal });
   };
 
+  const hiroRef = React.useRef(hiro);
+  useEffect(() => {
+    hiroRef.current = hiro;
+  }, [hiro]);
+
+  const hiroScheduleRef = React.useRef(hiroSchedule);
+  useEffect(() => {
+    hiroScheduleRef.current = hiroSchedule;
+  }, [hiroSchedule]);
+
+  const lastTriggeredActionRef = React.useRef<string>('');
+
   useEffect(() => {
     const updateTime = () => {
       const now = new Date();
       setTime(now.toISOString().split('T')[1].split('.')[0] + ' UTC');
+
+      // HIRO Auto Schedule Check (conforme relógio do sistema em UTC)
+      const schedule = hiroScheduleRef.current;
+      if (schedule && schedule.enabled && schedule.startTime && schedule.endTime) {
+        const startMin = parseTimeToMinutes(schedule.startTime);
+        const endMin = parseTimeToMinutes(schedule.endTime);
+
+        if (startMin !== null && endMin !== null) {
+          const currentUtcHours = now.getUTCHours();
+          const currentUtcMinutes = now.getUTCMinutes();
+          const currentTotalMin = currentUtcHours * 60 + currentUtcMinutes;
+
+          const dateStr = now.toISOString().slice(0, 10);
+          const startTriggerKey = `start_${dateStr}_${startMin}`;
+          const endTriggerKey = `end_${dateStr}_${endMin}`;
+
+          // Quando der o horário de início (ex: 1000): mudar HIRO para true, CASO ESTEJA FALSE
+          if (currentTotalMin === startMin) {
+            if (lastTriggeredActionRef.current !== startTriggerKey) {
+              lastTriggeredActionRef.current = startTriggerKey;
+              if (!hiroRef.current) {
+                setHiro(true);
+                persistOperationalConfig({ hiro: true });
+              }
+            }
+          }
+
+          // Quando der o horário de fim (ex: 1300): mudar HIRO para false, CASO ESTEJA TRUE
+          if (currentTotalMin === endMin) {
+            if (lastTriggeredActionRef.current !== endTriggerKey) {
+              lastTriggeredActionRef.current = endTriggerKey;
+              if (hiroRef.current) {
+                setHiro(false);
+                persistOperationalConfig({ hiro: false });
+              }
+            }
+          }
+        }
+      }
     };
     updateTime();
     const interval = setInterval(updateTime, 1000);
@@ -296,7 +379,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           airport: flightToMove.airport || ad,
           runway: type === 'DEP' ? activeRwyDep : activeRwyArr,
           taxiway: type === 'DEP' ? activeTwyDep : activeTwyArr,
-          hiro: flightToMove.hiro !== undefined ? flightToMove.hiro : hiro,
+          hiro: hiro,
           assignedAt: Date.now()
         };
         if (type === 'DEP') {
@@ -325,7 +408,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
     let updates: Partial<Flight> = {
       type: newType,
       airport: f.airport || ad,
-      hiro: f.hiro !== undefined ? f.hiro : hiro,
+      hiro: (newType === 'DEP' || newType === 'ARR') ? hiro : (f.hiro !== undefined ? f.hiro : hiro),
       assignedAt: newType !== 'HOLD' ? Date.now() : f.assignedAt
     };
     if (newType === 'DEP') {
@@ -488,6 +571,18 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
               icon={<span className="font-bold text-[18px] leading-none">C</span>}
               label="FAF"
               onClick={() => openAsideModal('FAF')}
+            />
+            <SidebarButton
+              icon={
+                <div className="relative flex items-center justify-center">
+                  <Zap size={18} className={hiro ? "text-emerald-400 fill-emerald-400" : ""} />
+                  {hiroSchedule?.enabled && (
+                    <span className="absolute -top-1 -right-1 w-2 h-2 rounded-full bg-blue-500 animate-pulse" title="Programação Automática Ativa" />
+                  )}
+                </div>
+              }
+              label="HIRO"
+              onClick={() => openAsideModal('HIRO')}
             />
             <SidebarButton
               icon={<FileSpreadsheet size={18} />}
@@ -978,6 +1073,26 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
                     </div>
                     <Edit2 size={16} className="text-on-surface-variant" />
                   </button>
+
+                  <button
+                    onClick={() => { setShowSettingsModal(false); openAsideModal('HIRO'); }}
+                    className="p-3 bg-surface-container hover:bg-surface-container-high border border-outline-variant rounded-xl text-left transition-colors flex items-center justify-between col-span-2"
+                  >
+                    <div>
+                      <div className="text-[10px] font-label-caps text-on-surface-variant">OPERAÇÃO HIRO</div>
+                      <div className="font-data-mono font-bold text-primary text-xs flex items-center gap-2 mt-0.5">
+                        <span className={hiro ? "text-emerald-400 font-bold" : "text-on-surface-variant"}>
+                          {hiro ? 'ATIVO' : 'INATIVO'}
+                        </span>
+                        {hiroSchedule?.enabled && (
+                          <span className="text-[11px] text-blue-400 font-normal">
+                            (Auto: {hiroSchedule.startTime}-{hiroSchedule.endTime}Z)
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                    <Zap size={16} className={hiro ? "text-emerald-400 fill-emerald-400" : "text-on-surface-variant"} />
+                  </button>
                 </div>
               </div>
 
@@ -1385,6 +1500,165 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
                   const cleaned = tempFafs.map(f => (f || '').trim().toUpperCase());
                   setFafs(cleaned);
                   await persistOperationalConfig({ fafs: cleaned });
+                  setActiveAsideModal(null);
+                }}
+                className="w-1/2 bg-primary text-on-primary py-2.5 rounded-lg font-label-caps font-bold hover:brightness-110 transition-all cursor-pointer shadow-md"
+              >
+                SALVAR CONFIG
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {activeAsideModal === 'HIRO' && (
+        <div className="fixed inset-0 z-[110] flex items-center justify-center bg-black/60 backdrop-blur-sm p-4">
+          <div className="bg-surface-container-highest p-6 border border-outline-variant rounded-xl shadow-xl flex flex-col gap-4 w-[380px]">
+            {/* Header */}
+            <div className="flex justify-between items-center mb-1">
+              <div className="flex items-center gap-2">
+                <Zap size={18} className="text-primary" />
+                <h3 className="font-label-caps text-primary text-sm font-bold">CONFIGURAÇÃO HIRO</h3>
+              </div>
+              <button onClick={() => setActiveAsideModal(null)} className="text-on-surface-variant hover:text-primary cursor-pointer">
+                <X size={16} />
+              </button>
+            </div>
+
+            {/* Current Status and Live UTC Clock */}
+            <div className="p-3 bg-surface-container/60 border border-outline-variant/60 rounded-xl flex items-center justify-between">
+              <div>
+                <div className="text-[10px] font-label-caps text-on-surface-variant">RELÓGIO UTC (SISTEMA)</div>
+                <div className="font-data-mono font-bold text-primary text-sm tracking-wider">{time}</div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleToggleHiro}
+                  className={`px-2.5 py-1 rounded-lg text-xs font-label-caps font-bold transition-all cursor-pointer flex items-center gap-1.5 ${
+                    hiro 
+                      ? 'bg-emerald-500/20 text-emerald-400 border border-emerald-500/50' 
+                      : 'bg-surface-container text-on-surface-variant border border-outline-variant'
+                  }`}
+                  title="Clique para alternar o status HIRO imediatamente"
+                >
+                  <span className={`w-2 h-2 rounded-full ${hiro ? 'bg-emerald-400 animate-pulse' : 'bg-on-surface-variant/40'}`}></span>
+                  <span>{hiro ? 'HIRO ATIVO' : 'HIRO INATIVO'}</span>
+                </button>
+              </div>
+            </div>
+
+            {/* Time inputs: Start and End */}
+            <div className="grid grid-cols-2 gap-3">
+              <div className="space-y-1">
+                <label className="text-[10px] font-label-caps text-on-surface-variant font-bold flex items-center gap-1">
+                  <Clock size={11} className="text-primary" /> INÍCIO (UTC)
+                </label>
+                <input
+                  type="text"
+                  value={tempHiroStart}
+                  onChange={(e) => {
+                    const clean = e.target.value.replace(/[^0-9:]/g, '').slice(0, 5);
+                    setTempHiroStart(clean);
+                  }}
+                  placeholder="1000"
+                  maxLength={5}
+                  className="w-full bg-surface-container/50 border border-outline-variant p-2.5 font-data-mono text-primary uppercase outline-none focus:border-primary/50 rounded-lg text-center font-bold text-base"
+                />
+                <span className="text-[9px] text-on-surface-variant block text-center opacity-70">Ex: 1000 ou 10:00</span>
+              </div>
+
+              <div className="space-y-1">
+                <label className="text-[10px] font-label-caps text-on-surface-variant font-bold flex items-center gap-1">
+                  <Clock size={11} className="text-primary" /> FIM (UTC)
+                </label>
+                <input
+                  type="text"
+                  value={tempHiroEnd}
+                  onChange={(e) => {
+                    const clean = e.target.value.replace(/[^0-9:]/g, '').slice(0, 5);
+                    setTempHiroEnd(clean);
+                  }}
+                  placeholder="1300"
+                  maxLength={5}
+                  className="w-full bg-surface-container/50 border border-outline-variant p-2.5 font-data-mono text-primary uppercase outline-none focus:border-primary/50 rounded-lg text-center font-bold text-base"
+                />
+                <span className="text-[9px] text-on-surface-variant block text-center opacity-70">Ex: 1300 ou 13:00</span>
+              </div>
+            </div>
+
+            {/* Toggle: Auto Activation */}
+            <div className="p-3 bg-surface-container/50 border border-outline-variant/60 rounded-xl space-y-2">
+              <div className="flex items-center justify-between cursor-pointer select-none" onClick={() => setTempHiroAuto(!tempHiroAuto)}>
+                <div className="pr-2">
+                  <div className="text-xs font-label-caps font-bold text-on-surface">ATIVAÇÃO AUTOMÁTICA</div>
+                  <div className="text-[10px] text-on-surface-variant leading-tight mt-0.5">
+                    Alternar HIRO automaticamente conforme a programação UTC
+                  </div>
+                </div>
+                <div className={`w-11 h-6 flex items-center rounded-full p-1 transition-colors ${tempHiroAuto ? 'bg-primary justify-end' : 'bg-surface-container-highest justify-start border border-outline-variant'}`}>
+                  <div className={`w-4 h-4 rounded-full transition-transform ${tempHiroAuto ? 'bg-on-primary' : 'bg-on-surface-variant'}`} />
+                </div>
+              </div>
+
+              {tempHiroAuto && (
+                <div className="pt-2 border-t border-outline-variant/40 text-[10px] font-data-mono text-primary flex items-start gap-1.5">
+                  <span className="text-blue-400 font-bold">ℹ</span>
+                  <span>
+                    Às <strong>{tempHiroStart || '--'}Z</strong> mudará HIRO para <strong>TRUE</strong> (caso esteja FALSE).
+                    <br />
+                    Às <strong>{tempHiroEnd || '--'}Z</strong> mudará HIRO para <strong>FALSE</strong> (caso esteja TRUE).
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Action Buttons */}
+            <div className="flex gap-2 mt-1">
+              <button
+                type="button"
+                onClick={() => setActiveAsideModal(null)}
+                className="w-1/2 bg-surface-container hover:bg-surface-container-high text-on-surface-variant py-2.5 rounded-lg font-label-caps font-bold transition-colors cursor-pointer"
+              >
+                CANCELAR
+              </button>
+              <button
+                type="button"
+                onClick={async () => {
+                  const cleanStart = tempHiroStart.trim();
+                  const cleanEnd = tempHiroEnd.trim();
+                  const newSchedule = {
+                    enabled: tempHiroAuto,
+                    startTime: cleanStart || '1000',
+                    endTime: cleanEnd || '1300'
+                  };
+                  setHiroSchedule(newSchedule);
+
+                  // If auto is enabled and current time is already inside the window, activate if currently false
+                  let nextHiro = hiro;
+                  if (tempHiroAuto) {
+                    const startM = parseTimeToMinutes(newSchedule.startTime);
+                    const endM = parseTimeToMinutes(newSchedule.endTime);
+                    if (startM !== null && endM !== null) {
+                      const now = new Date();
+                      const curM = now.getUTCHours() * 60 + now.getUTCMinutes();
+                      let isInside = false;
+                      if (startM < endM) {
+                        isInside = curM >= startM && curM < endM;
+                      } else if (startM > endM) {
+                        isInside = curM >= startM || curM < endM;
+                      }
+                      if (isInside && !hiro) {
+                        nextHiro = true;
+                        setHiro(true);
+                      }
+                    }
+                  }
+
+                  await persistOperationalConfig({
+                    hiro: nextHiro,
+                    hiroSchedule: newSchedule
+                  });
                   setActiveAsideModal(null);
                 }}
                 className="w-1/2 bg-primary text-on-primary py-2.5 rounded-lg font-label-caps font-bold hover:brightness-110 transition-all cursor-pointer shadow-md"

@@ -44,6 +44,11 @@ export interface OperationalConfig {
   activeTwyArr: string;
   fafs: string[];
   hiro: boolean;
+  hiroSchedule?: {
+    enabled: boolean;
+    startTime: string;
+    endTime: string;
+  };
   updatedAt?: number;
   updatedBy?: string;
 }
