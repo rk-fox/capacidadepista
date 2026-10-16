@@ -341,6 +341,7 @@ export async function parseColetasFile(file: File): Promise<{
   rows: ColetaRow[];
   detectedIcao?: string;
   detectedRwys: string[];
+  detectedFafs: Array<'FAF' | 'FAF1' | 'FAF2'>;
 }> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader();
@@ -363,46 +364,78 @@ export async function parseColetasFile(file: File): Promise<{
         let headerRowIndex = -1;
         let colMap: Record<string, number> = {};
 
-        // Varre as primeiras 20 linhas para encontrar a linha de cabeçalho
+        // Varre as primeiras 25 linhas para encontrar a linha de cabeçalho
         for (let r = 0; r < Math.min(rawJson.length, 25); r++) {
           const row = rawJson[r].map((c: any) => String(c).toUpperCase().trim());
-          const hasMatricula = row.some((c: string) => c.includes('MATR') || c.includes('CALLSIGN') || c.includes('ACFT'));
-          const hasTipo = row.some((c: string) => c.includes('TIPO') || c.includes('TYPE') || c.includes('MODELO'));
+          const hasMatricula = row.some((c: string) =>
+            c.includes('MATR') || c.includes('CALLSIGN') || c === 'ACFT' || c === 'REGMARK' || c === 'INDICATIVO'
+          );
+          const hasTipo = row.some((c: string) =>
+            c.includes('TIPO') || c.includes('TYPE') || c.includes('MODELO') || c === 'ACTYPE'
+          );
 
           if (hasMatricula && hasTipo) {
             headerRowIndex = r;
             row.forEach((colName: string, idx: number) => {
-              if (colName.includes('MATR') || colName.includes('CALLSIGN')) colMap.matricula = idx;
-              else if (colName.includes('TIPO') || colName.includes('TYPE') || colName.includes('MODELO')) colMap.tipo = idx;
-              else if (colName.includes('CAT') || colName.includes('ESTEIRA') || colName.includes('WAKE')) colMap.esteira = idx;
-              else if (colName.includes('RWY') || colName.includes('PISTA')) colMap.runway = idx;
-              else if (colName.includes('TWY') || colName.includes('TAXI')) colMap.twy = idx;
-              else if (colName.includes('TOPP') || (colName.includes('ARR') && colName.includes('TEMPO')) || colName.includes('TEMPO (SEGUNDOS)')) colMap.topp = idx;
-              else if (colName.includes('OM') || colName.includes('THR') || colName.includes('FAF')) colMap.omThr = idx;
-              else if (colName.includes('INGRESSO')) colMap.ingresso = idx;
-              else if (colName.includes('CORRIDA')) colMap.corrida = idx;
-              else if (colName.includes('TOPD') || colName.includes('TOTAL') || (colName.includes('DEP') && colName.includes('TEMPO'))) colMap.topd = idx;
-              else if (colName.includes('REGRA')) colMap.regra = idx;
-              else if (colName.includes('OBS')) colMap.observacao = idx;
-              else if (colName.includes('DATA')) colMap.data = idx;
+              const c = colName.toUpperCase().replace(/\s+/g, ' ').trim();
+              if (colMap.matricula === undefined && (c.includes('MATR') || c.includes('CALLSIGN') || c === 'ACFT' || c === 'REGMARK' || c === 'INDICATIVO')) colMap.matricula = idx;
+              else if (c === 'ACTYPE' || c === 'AC_TYPE' || c === 'TIPO' || c === 'TYPE' || c === 'MODELO' || (c.includes('TIPO') && !c.includes('VOO') && !c.includes('OPERA'))) colMap.tipo = idx;
+              else if (c.includes('ESTEIRA') || c.includes('WAKE') || c.includes('TURBUL') || c === 'CAT' || c === 'WAKETURB') colMap.esteira = idx;
+              else if (c.includes('PISTA') || c.includes('RWY') || c.includes('CABECEIRA')) colMap.runway = idx;
+              else if (c.includes('TAXIWAY') || c.includes('TWY') || c.includes('TAXI') || c.includes('SAIDA')) colMap.twy = idx;
+              else if (c === 'TOPP' || c === 'P_LIVRE' || (c.includes('ARR') && c.includes('TEMPO')) || (c.includes('TEMPO') && !c.includes('DEP') && !c.includes('TOTAL') && !c.includes('FINAL'))) colMap.topp = idx;
+              else if (c === 'TOPD' || c.includes('TOTAL') || (c.includes('DEP') && c.includes('TEMPO'))) colMap.topd = idx;
+              else if (c.includes('INGRESSO')) colMap.ingresso = idx;
+              else if (c.includes('CORRIDA')) colMap.corrida = idx;
+              else if (c === 'TFINAL8' || c === 'FAF2' || c.includes('FAF 2') || c.includes('FAF2')) colMap.faf2 = idx;
+              else if (c === 'TFINAL7' || c === 'TFINAL6' || c === 'FAF1' || c.includes('FAF 1') || c.includes('FAF1')) colMap.faf1 = idx;
+              else if (c === 'TFINAL' || c === 'FAF' || c.includes('OM/THR') || c.includes('OM_THR') || c.includes('OM') || c.includes('THR') || c.includes('TFINAL')) {
+                if (colMap.omThr === undefined) colMap.omThr = idx;
+                if (colMap.faf === undefined) colMap.faf = idx;
+              }
+              else if (c === 'EOBT' || c === 'DOBT' || c === 'ATOT' || c.includes('EOBT')) colMap.eobt = idx;
+              else if (c === 'ELDT' || c === 'DLDT' || c === 'ALDT' || c.includes('ELDT')) colMap.eldt = idx;
+              else if (c === 'ADEP' || c.includes('ORIGEM')) colMap.adep = idx;
+              else if (c === 'ADES' || c.includes('DESTINO')) colMap.ades = idx;
+              else if (c === 'DATA' || c === 'DATE' || c.includes('PERIODO')) colMap.data = idx;
+              else if (c === 'REGRA' || c === 'MET' || c.includes('FLIGHT RULE')) colMap.regra = idx;
+              else if (c.includes('OBS') || c.includes('REMARKS') || c.includes('CIA AEREA')) colMap.observacao = idx;
             });
             break;
           }
         }
 
-        // Tenta detectar ICAO nas primeiras linhas
-        let detectedIcao: string | undefined;
-        for (let r = 0; r < Math.min(rawJson.length, 10); r++) {
-          const rowText = rawJson[r].join(' ').toUpperCase();
-          const match = rowText.match(/SB[A-Z]{2}/);
-          if (match) {
-            detectedIcao = match[0];
-            break;
+        const extractDateStr = (val: any): string | undefined => {
+          if (val === undefined || val === null || val === '') return undefined;
+          if (typeof val === 'number') {
+            if (val > 35000 && val < 65000) {
+              const date = new Date(Math.round((val - 25569) * 86400 * 1000));
+              const day = String(date.getUTCDate()).padStart(2, '0');
+              const month = String(date.getUTCMonth() + 1).padStart(2, '0');
+              const year = date.getUTCFullYear();
+              return `${day}/${month}/${year}`;
+            }
           }
-        }
+          const s = String(val).trim();
+          if (!s) return undefined;
+          const m1 = s.match(/(\d{1,2})[\/\-](\d{1,2})[\/\-](\d{2,4})/);
+          if (m1) {
+            const day = m1[1].padStart(2, '0');
+            const month = m1[2].padStart(2, '0');
+            let year = m1[3];
+            if (year.length === 2) year = `20${year}`;
+            return `${day}/${month}/${year}`;
+          }
+          const m2 = s.match(/(\d{4})[\/\-](\d{1,2})[\/\-](\d{1,2})/);
+          if (m2) {
+            return `${m2[3].padStart(2, '0')}/${m2[2].padStart(2, '0')}/${m2[1]}`;
+          }
+          return undefined;
+        };
 
         const rows: ColetaRow[] = [];
         const rwySet = new Set<string>();
+        const icaoCounts: Record<string, number> = {};
 
         const startR = headerRowIndex !== -1 ? headerRowIndex + 1 : 1;
         for (let r = startR; r < rawJson.length; r++) {
@@ -421,26 +454,51 @@ export async function parseColetasFile(file: File): Promise<{
           else if (esteiraRaw === 'L' || esteiraRaw === 'LIGHT' || esteiraRaw === 'E') esteira = 'L';
           else esteira = 'M';
 
-          const runway = String(row[colMap.runway !== undefined ? colMap.runway : 3] || '17R').trim();
+          const runwayRaw = String(row[colMap.runway !== undefined ? colMap.runway : 3] || '').trim().toUpperCase();
+          const runway = runwayRaw.replace(/^RWY\s*/i, '');
           if (runway) rwySet.add(runway);
 
           const twy = colMap.twy !== undefined ? String(row[colMap.twy] || '').trim() : undefined;
 
           const parseNum = (val: any) => {
-            if (val === undefined || val === '') return undefined;
+            if (val === undefined || val === null || val === '') return undefined;
             const n = parseFloat(String(val).replace(',', '.'));
             return isNaN(n) ? undefined : n;
           };
 
           const toppSec = colMap.topp !== undefined ? parseNum(row[colMap.topp]) : undefined;
-          const omThrSec = colMap.omThr !== undefined ? parseNum(row[colMap.omThr]) : undefined;
+          const faf2Sec = colMap.faf2 !== undefined ? parseNum(row[colMap.faf2]) : undefined;
+          const faf1Sec = colMap.faf1 !== undefined ? parseNum(row[colMap.faf1]) : undefined;
+          const fafSec = colMap.faf !== undefined ? parseNum(row[colMap.faf]) : undefined;
+          const rawOmThr = colMap.omThr !== undefined ? parseNum(row[colMap.omThr]) : undefined;
+          const omThrSec = rawOmThr !== undefined ? rawOmThr : (fafSec ?? faf1Sec ?? faf2Sec);
+
           const topdSec = colMap.topd !== undefined ? parseNum(row[colMap.topd]) : undefined;
           const ingressoSec = colMap.ingresso !== undefined ? parseNum(row[colMap.ingresso]) : undefined;
           const corridaSec = colMap.corrida !== undefined ? parseNum(row[colMap.corrida]) : undefined;
 
           const observacao = colMap.observacao !== undefined ? String(row[colMap.observacao] || '').trim() : '';
           const regra = colMap.regra !== undefined && String(row[colMap.regra]).toUpperCase().includes('VFR') ? 'VFR' : 'IFR';
-          const dataStr = colMap.data !== undefined ? String(row[colMap.data] || '').trim() : '';
+
+          const eobtVal = colMap.eobt !== undefined ? row[colMap.eobt] : undefined;
+          const eldtVal = colMap.eldt !== undefined ? row[colMap.eldt] : undefined;
+          const dataVal = colMap.data !== undefined ? row[colMap.data] : undefined;
+
+          const dataStr =
+            extractDateStr(dataVal) ||
+            extractDateStr(eldtVal) ||
+            extractDateStr(eobtVal) ||
+            '';
+
+          // Rastreia aeródromo pelos campos ADEP e ADES
+          if (colMap.adep !== undefined) {
+            const adepStr = String(row[colMap.adep] || '').trim().toUpperCase();
+            if (/^SB[A-Z]{2}$/.test(adepStr)) icaoCounts[adepStr] = (icaoCounts[adepStr] || 0) + 1;
+          }
+          if (colMap.ades !== undefined) {
+            const adesStr = String(row[colMap.ades] || '').trim().toUpperCase();
+            if (/^SB[A-Z]{2}$/.test(adesStr)) icaoCounts[adesStr] = (icaoCounts[adesStr] || 0) + 1;
+          }
 
           rows.push({
             id: `imp-${r}-${Date.now()}`,
@@ -451,19 +509,51 @@ export async function parseColetasFile(file: File): Promise<{
             twy,
             toppSec,
             omThrSec,
+            fafSec,
+            faf1Sec,
+            faf2Sec,
             topdSec,
             ingressoSec,
             corridaSec,
             observacao,
             regra,
-            data: dataStr || new Date().toLocaleDateString('pt-BR')
+            data: dataStr,
+            eobt: eobtVal ? String(eobtVal) : undefined,
+            eldt: eldtVal ? String(eldtVal) : undefined
           });
         }
+
+        // Determina o ICAO mais prevalente (ou busca regex nas linhas iniciais)
+        let detectedIcao: string | undefined;
+        let maxCount = 0;
+        for (const [code, count] of Object.entries(icaoCounts)) {
+          if (count > maxCount) {
+            maxCount = count;
+            detectedIcao = code;
+          }
+        }
+        if (!detectedIcao) {
+          for (let r = 0; r < Math.min(rawJson.length, 10); r++) {
+            const rowText = rawJson[r].join(' ').toUpperCase();
+            const match = rowText.match(/SB[A-Z]{2}/);
+            if (match) {
+              detectedIcao = match[0];
+              break;
+            }
+          }
+        }
+
+        // FAFs detectados com dados
+        const detectedFafs: Array<'FAF' | 'FAF1' | 'FAF2'> = [];
+        if (rows.some(r => r.fafSec !== undefined || r.omThrSec !== undefined)) detectedFafs.push('FAF');
+        if (rows.some(r => r.faf1Sec !== undefined)) detectedFafs.push('FAF1');
+        if (rows.some(r => r.faf2Sec !== undefined)) detectedFafs.push('FAF2');
 
         resolve({
           rows,
           detectedIcao,
-          detectedRwys: Array.from(rwySet)
+          detectedRwys: Array.from(rwySet),
+          detectedFafs
         });
       } catch (err) {
         reject(err);

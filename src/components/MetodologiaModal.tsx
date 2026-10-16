@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef, useEffect } from 'react';
+import React, { useState, useMemo, useRef, useEffect, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -31,7 +31,8 @@ import {
   Trash2,
   Printer,
   Sparkles,
-  ArrowRightLeft
+  ArrowRightLeft,
+  MapPin
 } from 'lucide-react';
 import { Flight } from '../types';
 import {
@@ -42,7 +43,7 @@ import {
   WAKE_ORDER,
   DEFAULT_SIJ,
   DEFAULT_TIJ_DEP,
-  SAMPLE_COLETAS_SBSP,
+  getAdFullName,
   calculateRunway,
   calculateSystemPistas,
   calculateObrasReduction,
@@ -63,6 +64,7 @@ interface MetodologiaModalProps {
   flights?: Flight[];
   currentAd?: string;
   rwys?: string[];
+  fafs?: string[];
 }
 
 type TabType = 'COLETAS' | 'MIX_PU' | 'PISTAS' | 'CALCULOS_RWY' | 'SISTEMA_PARES' | 'OBRAS' | 'RESUMO';
@@ -70,34 +72,42 @@ type TabType = 'COLETAS' | 'MIX_PU' | 'PISTAS' | 'CALCULOS_RWY' | 'SISTEMA_PARES
 export function MetodologiaModal({
   onClose,
   flights = [],
-  currentAd = 'SBSP',
-  rwys = ['17R', '35L']
+  currentAd = 'SBFZ',
+  rwys = ['13', '31'],
+  fafs = []
 }: MetodologiaModalProps) {
   const [activeTab, setActiveTab] = useState<TabType>('COLETAS');
   const [isFullscreen, setIsFullscreen] = useState(false);
+
+  // Filtra apenas cabeceiras preenchidas e válidas (ignora vazios)
+  const initialValidRwys = (rwys || [])
+    .map(r => (typeof r === 'string' ? r.trim().toUpperCase() : ''))
+    .filter(r => r.length > 0);
+
   const [selectedRwyId, setSelectedRwyId] = useState<string>(() => {
-    if (rwys && rwys.length > 0) return rwys[0].replace(/\D/g, '') || rwys[0];
+    if (initialValidRwys.length > 0) return initialValidRwys[0].replace(/\D/g, '') || initialValidRwys[0];
     return '07';
   });
 
   // --- DADOS DO AERÓDROMO E CABECEIRAS (CUSTOMIZÁVEIS) ---
-  const [icao, setIcao] = useState<string>(currentAd || 'SBSP');
+  const [icao, setIcao] = useState<string>(currentAd || 'SBFZ');
   const [nomeAeroporto, setNomeAeroporto] = useState<string>(
-    currentAd ? `Aeroporto de ${currentAd}` : 'Aeroporto'
+    getAdFullName(currentAd || 'SBFZ')
   );
   const [sistemaPistas, setSistemaPistas] = useState<string>(
-    rwys && rwys.length >= 2 ? `${rwys[0]}/${rwys[1]}` :
-    rwys && rwys.length === 1 ? rwys[0] : '07/25'
+    initialValidRwys.length >= 2 ? initialValidRwys.join('/') :
+    initialValidRwys.length === 1 ? initialValidRwys[0] : '07/25'
   );
 
   // Lista dinâmica de pistas do estudo (customizável ou importada, sem presets fixos)
   const [studyRunways, setStudyRunways] = useState<RunwayParam[]>(() => {
-    if (rwys && rwys.length > 0) {
-      return rwys.map(rwyName => ({
-        id: rwyName.replace(/\D/g, '') || rwyName,
+    if (initialValidRwys.length > 0) {
+      const puEach = 1 / initialValidRwys.length;
+      return initialValidRwys.map(rwyName => ({
+        id: rwyName.replace(/^RWY\s*/i, ''),
         name: rwyName.startsWith('RWY') ? rwyName : `RWY ${rwyName}`,
-        pu: 1 / rwys.length,
-        cNm: 9,
+        pu: puEach,
+        cNm: 5,
         speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
         speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
         topp: { SUPER: 0, H: 60, M: 45, L: 45 },
@@ -109,7 +119,7 @@ export function MetodologiaModal({
         id: '07',
         name: 'RWY 07',
         pu: 0.5,
-        cNm: 9,
+        cNm: 5,
         speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
         speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
         topp: { SUPER: 0, H: 60, M: 45, L: 45 },
@@ -119,7 +129,7 @@ export function MetodologiaModal({
         id: '25',
         name: 'RWY 25',
         pu: 0.5,
-        cNm: 9,
+        cNm: 5,
         speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
         speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
         topp: { SUPER: 0, H: 60, M: 45, L: 45 },
@@ -140,8 +150,11 @@ export function MetodologiaModal({
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [isImporting, setIsImporting] = useState(false);
 
-  // Coletas de dados locais
-  const [coletas, setColetas] = useState<ColetaRow[]>(SAMPLE_COLETAS_SBSP);
+  // Fixo FAF selecionado como referência para C, TFINAL e velocidade de aproximação
+  const [selectedFaf, setSelectedFaf] = useState<'FAF' | 'FAF1' | 'FAF2'>('FAF');
+
+  // Coletas de dados locais (inicia vazia, sem dados de SBSP pré-carregados)
+  const [coletas, setColetas] = useState<ColetaRow[]>([]);
 
   // --- FILTROS DE ESTUDO OPERACIONAL (Fechamento de Pista, TWY, Proibição de Esteira) ---
   const [filterActiveRwys, setFilterActiveRwys] = useState<Record<string, boolean>>({});
@@ -158,7 +171,7 @@ export function MetodologiaModal({
   // Voos desmarcados (ignorados do cálculo)
   const [ignoredColetaIds, setIgnoredColetaIds] = useState<Record<string, boolean>>({});
   // Overrides manuais de tempos de voos individuais
-  const [coletaTimeOverrides, setColetaTimeOverrides] = useState<Record<string, { toppSec?: number; omThrSec?: number; topdSec?: number }>>({});
+  const [coletaTimeOverrides, setColetaTimeOverrides] = useState<Record<string, { toppSec?: number; omThrSec?: number; topdSec?: number; faf2Sec?: number; faf1Sec?: number }>>({});
 
   // Overrides manuais das variáveis: key -> valor manual (number)
   const [manualOverrides, setManualOverrides] = useState<Record<string, number>>({});
@@ -168,7 +181,7 @@ export function MetodologiaModal({
     distanciaArrMetros: 200,
     distanciaDepMetros: 200,
     taxiSpeedKt: 20,
-    referenceRwyId: (rwys && rwys.length > 0) ? (rwys[0].replace(/\D/g, '') || rwys[0]) : '07',
+    referenceRwyId: (initialValidRwys.length > 0) ? (initialValidRwys[0].replace(/^RWY\s*/i, '') || initialValidRwys[0]) : '07',
     runwayDisplacements: {}
   }));
 
@@ -226,11 +239,16 @@ export function MetodologiaModal({
 
         // Filtro de Operação com tempos efetivos
         const effTopp = coletaTimeOverrides[c.id]?.toppSec ?? c.toppSec;
-        const effOmThr = coletaTimeOverrides[c.id]?.omThrSec ?? c.omThrSec;
+        const effFaf2 = coletaTimeOverrides[c.id]?.faf2Sec ?? c.faf2Sec;
+        const effFaf1 = coletaTimeOverrides[c.id]?.faf1Sec ?? c.faf1Sec;
+        const effOmThr = coletaTimeOverrides[c.id]?.omThrSec ?? c.fafSec ?? c.omThrSec;
         const effTopd = coletaTimeOverrides[c.id]?.topdSec ?? c.topdSec;
 
-        if (filterOpType === 'ARR' && effTopp === undefined && effOmThr === undefined) return false;
-        if (filterOpType === 'DEP' && effTopd === undefined && c.ingressoSec === undefined) return false;
+        const isArrOp = effTopp !== undefined || effFaf2 !== undefined || effFaf1 !== undefined || effOmThr !== undefined;
+        const isDepOp = effTopd !== undefined || c.ingressoSec !== undefined;
+
+        if (filterOpType === 'ARR' && !isArrOp) return false;
+        if (filterOpType === 'DEP' && !isDepOp) return false;
 
         // Busca textual
         if (searchFilter.trim()) {
@@ -287,6 +305,91 @@ export function MetodologiaModal({
     };
   }, [autoMix, manualOverrides]);
 
+  // Helper para obter o tempo TFINAL da coleta conforme o FAF selecionado
+  const getColetaTfinal = useCallback((c: ColetaRow, fafChoice: 'FAF' | 'FAF1' | 'FAF2'): number | undefined => {
+    if (fafChoice === 'FAF2' && c.faf2Sec !== undefined && c.faf2Sec > 0) return c.faf2Sec;
+    if (fafChoice === 'FAF1' && c.faf1Sec !== undefined && c.faf1Sec > 0) return c.faf1Sec;
+    if (c.fafSec !== undefined && c.fafSec > 0) return c.fafSec;
+    return c.omThrSec;
+  }, []);
+
+  // 1.1 CÁLCULO AUTOMÁTICO DE VELOCIDADES (Vi / Vap), TOPP E TOPD A PARTIR DAS COLETAS
+  // V = round( C / (Tfinal / 3600) ) = round( (C * 3600) / Tfinal )
+  const autoRunwayParams = useMemo(() => {
+    const result: Record<string, {
+      speedsArr: Record<WakeCategory, number>;
+      topp: Record<WakeCategory, number>;
+      topd: Record<WakeCategory, number>;
+      avgTfinal: Record<WakeCategory, number>;
+      counts: Record<WakeCategory, { arr: number; dep: number }>;
+    }> = {};
+
+    studyRunways.forEach(rwy => {
+      const rwyColetas = filteredColetas.filter(c => {
+        const cleanR = c.runway.toUpperCase().replace(/^RWY\s*/i, '');
+        const cleanRwyId = rwy.id.toUpperCase().replace(/^RWY\s*/i, '');
+        return cleanR === cleanRwyId || c.runway === rwy.name;
+      });
+
+      const spd: Record<WakeCategory, number> = { ...rwy.speedsArr };
+      const topp: Record<WakeCategory, number> = { ...rwy.topp };
+      const topd: Record<WakeCategory, number> = { ...rwy.topd };
+      const avgTfinal: Record<WakeCategory, number> = { SUPER: 0, H: 0, M: 0, L: 0 };
+      const counts: Record<WakeCategory, { arr: number; dep: number }> = {
+        SUPER: { arr: 0, dep: 0 },
+        H: { arr: 0, dep: 0 },
+        M: { arr: 0, dep: 0 },
+        L: { arr: 0, dep: 0 }
+      };
+
+      WAKE_ORDER.forEach(w => {
+        const wColetas = rwyColetas.filter(c => c.esteira === w);
+
+        // ARR: TFINAL e TOPP
+        const arrTfinals: number[] = [];
+        const arrTopps: number[] = [];
+
+        wColetas.forEach(c => {
+          const tfin = getColetaTfinal(c, selectedFaf);
+          if (tfin !== undefined && tfin > 0) arrTfinals.push(tfin);
+          if (c.toppSec !== undefined && c.toppSec > 0) arrTopps.push(c.toppSec);
+        });
+
+        // DEP: TOPD
+        const depTopds: number[] = [];
+        wColetas.forEach(c => {
+          if (c.topdSec !== undefined && c.topdSec > 0) depTopds.push(c.topdSec);
+        });
+
+        counts[w].arr = arrTfinals.length;
+        counts[w].dep = depTopds.length;
+
+        if (arrTfinals.length > 0) {
+          const meanTfin = arrTfinals.reduce((a, b) => a + b, 0) / arrTfinals.length;
+          avgTfinal[w] = meanTfin;
+          if (meanTfin > 0) {
+            const computedSpeed = Math.round((rwy.cNm * 3600) / meanTfin);
+            if (computedSpeed > 30 && computedSpeed < 350) {
+              spd[w] = computedSpeed;
+            }
+          }
+        }
+
+        if (arrTopps.length > 0) {
+          topp[w] = Math.round((arrTopps.reduce((a, b) => a + b, 0) / arrTopps.length) * 10) / 10;
+        }
+
+        if (depTopds.length > 0) {
+          topd[w] = Math.round((depTopds.reduce((a, b) => a + b, 0) / depTopds.length) * 10) / 10;
+        }
+      });
+
+      result[rwy.id] = { speedsArr: spd, topp, topd, avgTfinal, counts };
+    });
+
+    return result;
+  }, [studyRunways, filteredColetas, selectedFaf, getColetaTfinal]);
+
   // 2. PARÂMETROS EFETIVOS DAS PISTAS
   const effectiveRunways: RunwayParam[] = useMemo(() => {
     return studyRunways.map(r => {
@@ -296,11 +399,17 @@ export function MetodologiaModal({
       const puVal = getOverride(`pu_${r.id}`, basePu).effective;
       const cVal = getOverride(`c_${r.id}`, r.cNm).effective;
 
+      const autoP = autoRunwayParams[r.id] || {
+        speedsArr: r.speedsArr,
+        topp: r.topp,
+        topd: r.topd
+      };
+
       const speedsArr = {
-        SUPER: getOverride(`spdArr_${r.id}_SUPER`, r.speedsArr.SUPER).effective,
-        H: getOverride(`spdArr_${r.id}_H`, r.speedsArr.H).effective,
-        M: getOverride(`spdArr_${r.id}_M`, r.speedsArr.M).effective,
-        L: getOverride(`spdArr_${r.id}_L`, r.speedsArr.L).effective
+        SUPER: getOverride(`spdArr_${r.id}_SUPER`, autoP.speedsArr.SUPER).effective,
+        H: getOverride(`spdArr_${r.id}_H`, autoP.speedsArr.H).effective,
+        M: getOverride(`spdArr_${r.id}_M`, autoP.speedsArr.M).effective,
+        L: getOverride(`spdArr_${r.id}_L`, autoP.speedsArr.L).effective
       };
 
       const speedsDep = {
@@ -311,17 +420,17 @@ export function MetodologiaModal({
       };
 
       const topp = {
-        SUPER: getOverride(`topp_${r.id}_SUPER`, r.topp.SUPER).effective,
-        H: getOverride(`topp_${r.id}_H`, r.topp.H).effective,
-        M: getOverride(`topp_${r.id}_M`, r.topp.M).effective,
-        L: getOverride(`topp_${r.id}_L`, r.topp.L).effective
+        SUPER: getOverride(`topp_${r.id}_SUPER`, autoP.topp.SUPER).effective,
+        H: getOverride(`topp_${r.id}_H`, autoP.topp.H).effective,
+        M: getOverride(`topp_${r.id}_M`, autoP.topp.M).effective,
+        L: getOverride(`topp_${r.id}_L`, autoP.topp.L).effective
       };
 
       const topd = {
-        SUPER: getOverride(`topd_${r.id}_SUPER`, r.topd.SUPER).effective,
-        H: getOverride(`topd_${r.id}_H`, r.topd.H).effective,
-        M: getOverride(`topd_${r.id}_M`, r.topd.M).effective,
-        L: getOverride(`topd_${r.id}_L`, r.topd.L).effective
+        SUPER: getOverride(`topd_${r.id}_SUPER`, autoP.topd.SUPER).effective,
+        H: getOverride(`topd_${r.id}_H`, autoP.topd.H).effective,
+        M: getOverride(`topd_${r.id}_M`, autoP.topd.M).effective,
+        L: getOverride(`topd_${r.id}_L`, autoP.topd.L).effective
       };
 
       return {
@@ -350,8 +459,20 @@ export function MetodologiaModal({
 
   // Cálculos base automáticos (sem overrides) para referência e restauração
   const baseRunwaysCalculations = useMemo(() => {
-    return studyRunways.map(rwy => calculateRunway(rwy, autoMix));
-  }, [studyRunways, autoMix]);
+    return studyRunways.map(rwy => {
+      const autoP = autoRunwayParams[rwy.id] || {
+        speedsArr: rwy.speedsArr,
+        topp: rwy.topp,
+        topd: rwy.topd
+      };
+      return calculateRunway({
+        ...rwy,
+        speedsArr: autoP.speedsArr,
+        topp: autoP.topp,
+        topd: autoP.topd
+      }, autoMix);
+    });
+  }, [studyRunways, autoRunwayParams, autoMix]);
 
   const baseActiveRwyCalc = useMemo(() => {
     return baseRunwaysCalculations.find(c => c.runwayId === selectedRwyId) || baseRunwaysCalculations[0];
@@ -592,21 +713,20 @@ export function MetodologiaModal({
 
   // Importar configurações da tela base / sessão
   const handleImportBaseConfig = () => {
-    setIcao(currentAd || 'SBSP');
-    const adName =
-      currentAd === 'SBJR' ? 'Aeroporto de Jacarepaguá' :
-        currentAd === 'SBBE' ? 'Aeroporto Internacional Val-de-Cans – Belém' :
-          currentAd === 'SBBR' ? 'Aeroporto Internacional de Brasília – Pres. Juscelino Kubitschek' :
-            currentAd === 'SBGR' ? 'Aeroporto Internacional de São Paulo / Guarulhos' :
-              'Aeroporto de São Paulo / Congonhas';
-    setNomeAeroporto(adName);
+    const validRwys = (rwys || [])
+      .map(r => (typeof r === 'string' ? r.trim().toUpperCase() : ''))
+      .filter(r => r.length > 0);
 
-    if (rwys && rwys.length > 0) {
-      setSistemaPistas(rwys.join('/'));
-      const puEach = 1 / rwys.length;
-      const created: RunwayParam[] = rwys.map(rName => ({
-        id: rName,
-        name: `RWY ${rName}`,
+    const activeIcao = currentAd || 'SBFZ';
+    setIcao(activeIcao);
+    setNomeAeroporto(getAdFullName(activeIcao));
+
+    if (validRwys.length > 0) {
+      setSistemaPistas(validRwys.join('/'));
+      const puEach = 1 / validRwys.length;
+      const created: RunwayParam[] = validRwys.map(rName => ({
+        id: rName.replace(/^RWY\s*/i, ''),
+        name: rName.startsWith('RWY') ? rName : `RWY ${rName}`,
         pu: puEach,
         cNm: 5,
         speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
@@ -724,36 +844,42 @@ export function MetodologiaModal({
         return;
       }
 
+      // Substitui completamente os dados (sem somar) e limpa overrides antigos
       setColetas(result.rows);
+      resetAllOverrides();
 
-      // Se detectar ICAO, atualiza
+      // Se detectar ICAO, atualiza código e nome completo
       if (result.detectedIcao) {
         setIcao(result.detectedIcao);
+        setNomeAeroporto(getAdFullName(result.detectedIcao));
       }
 
-      // Se detectar novas pistas, pergunta ou adiciona ao estudo
-      if (result.detectedRwys.length > 0) {
-        const existingIds = new Set(studyRunways.map(r => r.id));
-        const newRwysFound = result.detectedRwys.filter(r => !existingIds.has(r));
+      // Se detectar FAFs na planilha, ajusta a seleção
+      if (result.detectedFafs && result.detectedFafs.length > 0) {
+        setSelectedFaf(result.detectedFafs[0]);
+      }
 
-        if (newRwysFound.length > 0) {
-          const puEach = 1 / result.detectedRwys.length;
-          const updatedRunways: RunwayParam[] = result.detectedRwys.map(rwyId => {
-            const existing = studyRunways.find(r => r.id === rwyId);
-            if (existing) return { ...existing, pu: puEach };
-            return {
-              id: rwyId,
-              name: `RWY ${rwyId}`,
-              pu: puEach,
-              cNm: 5,
-              speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
-              speedsDep: { SUPER: 0, H: 155, M: 150, L: 120 },
-              topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-              topd: { SUPER: 0, H: 90, M: 80, L: 75 }
-            };
-          });
+      // Atualiza pistas com base exclusiva nas pistas detectadas na planilha importada
+      if (result.detectedRwys.length > 0) {
+        const cleanDetectedRwys = result.detectedRwys
+          .map(r => r.trim().toUpperCase().replace(/^RWY\s*/i, ''))
+          .filter(r => r.length > 0);
+
+        if (cleanDetectedRwys.length > 0) {
+          const puEach = 1 / cleanDetectedRwys.length;
+          const updatedRunways: RunwayParam[] = cleanDetectedRwys.map(rwyId => ({
+            id: rwyId,
+            name: `RWY ${rwyId}`,
+            pu: puEach,
+            cNm: 5,
+            speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
+            speedsDep: { SUPER: 0, H: 155, M: 150, L: 120 },
+            topp: { SUPER: 0, H: 60, M: 45, L: 45 },
+            topd: { SUPER: 0, H: 90, M: 80, L: 75 }
+          }));
           setStudyRunways(updatedRunways);
           setSelectedRwyId(updatedRunways[0].id);
+          setSistemaPistas(cleanDetectedRwys.join('/'));
         }
       }
 
@@ -821,16 +947,17 @@ export function MetodologiaModal({
                   </span>
                 )}
               </div>
-              <div className="flex items-center gap-2 mt-0.5">
+              <div className="flex items-center gap-3 mt-1 flex-wrap">
                 <span className="text-xs font-data-mono font-bold text-primary">
                   {icao} • {nomeAeroporto} ({sistemaPistas})
                 </span>
                 <button
                   onClick={() => setShowConfigModal(true)}
-                  className="text-[10px] text-on-surface-variant hover:text-primary flex items-center gap-1 underline cursor-pointer"
-                  title="Customizar Aeródromo e Pistas do Estudo"
+                  className="px-3 py-1 bg-primary/15 hover:bg-primary/25 text-primary border border-primary/40 hover:border-primary/80 rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-all shadow-xs cursor-pointer active:scale-95"
+                  title="Customizar Aeródromo, Cabeceiras e Utilização (PU)"
                 >
-                  <Settings size={11} /> Alterar Aeródromo / Cabeceiras
+                  <Settings size={13} className="text-primary" />
+                  <span>Configurar Aeródromo e Pistas</span>
                 </button>
               </div>
             </div>
@@ -1122,6 +1249,36 @@ export function MetodologiaModal({
                 </div>
               </div>
 
+              {/* Barra de Seleção de FAF Ativo para C e TFINAL */}
+              <div className="flex flex-wrap items-center justify-between gap-3 p-3 bg-surface-container-high/60 border border-outline-variant rounded-xl text-xs font-data-mono">
+                <div className="flex items-center gap-2 flex-wrap">
+                  <MapPin size={15} className="text-primary shrink-0" />
+                  <span className="font-label-caps font-bold text-primary">
+                    FIXO FAF UTILIZADO PARA O CÁLCULO (C / TFINAL / VELOCIDADE):
+                  </span>
+                  <div className="inline-flex rounded-lg border border-outline-variant bg-surface-container-lowest p-0.5">
+                    {(['FAF', 'FAF1', 'FAF2'] as const).map(fafKey => (
+                      <button
+                        key={fafKey}
+                        type="button"
+                        onClick={() => setSelectedFaf(fafKey)}
+                        className={`px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer ${
+                          selectedFaf === fafKey
+                            ? 'bg-primary text-on-primary shadow-xs font-bold'
+                            : 'text-on-surface-variant hover:text-primary'
+                        }`}
+                        title={`Utilizar tempos de ${fafKey} como TFINAL para calcular a velocidade de aproximação`}
+                      >
+                        {fafKey === 'FAF' ? 'FAF (OM/THR)' : fafKey}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <span className="text-[11px] text-on-surface-variant">
+                  Fixo selecionado alimenta o cálculo de <strong>Va</strong> na aba Dados de Pista
+                </span>
+              </div>
+
               <div className="bg-surface-container border border-outline-variant rounded-xl overflow-hidden shadow-sm">
                 <div className="px-4 py-2.5 bg-surface-container-high border-b border-outline-variant flex items-center justify-between text-xs font-data-mono">
                   <span className="text-on-surface-variant">
@@ -1136,6 +1293,21 @@ export function MetodologiaModal({
                   />
                 </div>
 
+                {coletas.length === 0 ? (
+                  <div className="p-12 text-center text-on-surface-variant font-data-mono space-y-3">
+                    <FileSpreadsheet size={42} className="mx-auto text-primary/40 animate-pulse" />
+                    <p className="text-sm font-semibold text-primary">Nenhum dado de coleta cadastrado no estudo.</p>
+                    <p className="text-xs text-on-surface-variant max-w-md mx-auto">
+                      Clique no botão <strong>"Importar Planilha"</strong> no topo para carregar o arquivo de coletas (.xlsx, .csv), ou insira os parâmetros diretamente nas abas da metodologia.
+                    </p>
+                    <button
+                      onClick={() => fileInputRef.current?.click()}
+                      className="mt-2 px-4 py-2 bg-primary text-on-primary rounded-lg text-xs font-label-caps font-bold hover:brightness-110 transition-all cursor-pointer shadow-md inline-flex items-center gap-2"
+                    >
+                      <Upload size={14} /> IMPORTAR PLANILHA DE COLETAS
+                    </button>
+                  </div>
+                ) : (
                 <div className="overflow-x-auto max-h-[500px]">
                   <table className="w-full text-left border-collapse text-xs font-data-mono">
                     <thead className="sticky top-0 bg-surface-container-high z-10 border-b border-outline-variant font-label-caps text-[11px] text-on-surface-variant">
@@ -1148,7 +1320,15 @@ export function MetodologiaModal({
                         <th className="py-2.5 px-3">RWY</th>
                         <th className="py-2.5 px-3">TWY</th>
                         <th className="py-2.5 px-3 text-right bg-emerald-500/10 text-emerald-400">TOPP (s)</th>
-                        <th className="py-2.5 px-3 text-right bg-blue-500/10 text-blue-400">OM/THR (s)</th>
+                        <th className={`py-2.5 px-3 text-right ${selectedFaf === 'FAF2' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
+                          FAF2 (s) {selectedFaf === 'FAF2' && '★'}
+                        </th>
+                        <th className={`py-2.5 px-3 text-right ${selectedFaf === 'FAF1' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
+                          FAF1 (s) {selectedFaf === 'FAF1' && '★'}
+                        </th>
+                        <th className={`py-2.5 px-3 text-right ${selectedFaf === 'FAF' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/10 text-blue-400'}`}>
+                          FAF / TFINAL (s) {selectedFaf === 'FAF' && '★'}
+                        </th>
                         <th className="py-2.5 px-3 text-right bg-amber-500/10 text-amber-400">TOPD (s)</th>
                         <th className="py-2.5 px-3">REGRA</th>
                         <th className="py-2.5 px-3">OBSERVAÇÃO</th>
@@ -1162,8 +1342,12 @@ export function MetodologiaModal({
                         const origOmThr = c.omThrSec;
                         const origTopd = c.topdSec;
 
+                        const origFaf2 = c.faf2Sec;
+                        const origFaf1 = c.faf1Sec;
                         const effTopp = coletaTimeOverrides[c.id]?.toppSec ?? origTopp;
-                        const effOmThr = coletaTimeOverrides[c.id]?.omThrSec ?? origOmThr;
+                        const effFaf2 = coletaTimeOverrides[c.id]?.faf2Sec ?? origFaf2;
+                        const effFaf1 = coletaTimeOverrides[c.id]?.faf1Sec ?? origFaf1;
+                        const effOmThr = coletaTimeOverrides[c.id]?.omThrSec ?? c.fafSec ?? origOmThr;
                         const effTopd = coletaTimeOverrides[c.id]?.topdSec ?? origTopd;
 
                         return (
@@ -1241,7 +1425,70 @@ export function MetodologiaModal({
                                 '-'
                               )}
                             </td>
-                            <td className="py-1 px-3 text-right bg-blue-500/5">
+                            {/* FAF2 */}
+                            <td className={`py-1 px-3 text-right ${selectedFaf === 'FAF2' ? 'bg-primary/10 font-bold' : 'bg-blue-500/5'}`}>
+                              {effFaf2 !== undefined ? (
+                                <EditableVar
+                                  value={effFaf2}
+                                  autoValue={origFaf2 ?? effFaf2}
+                                  isManual={Boolean(coletaTimeOverrides[c.id]?.faf2Sec !== undefined)}
+                                  onChange={val =>
+                                    setColetaTimeOverrides(prev => ({
+                                      ...prev,
+                                      [c.id]: { ...prev[c.id], faf2Sec: val }
+                                    }))
+                                  }
+                                  onReset={() =>
+                                    setColetaTimeOverrides(prev => {
+                                      const next = { ...prev };
+                                      if (next[c.id]) {
+                                        delete next[c.id].faf2Sec;
+                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                      }
+                                      return next;
+                                    })
+                                  }
+                                  unit="s"
+                                  decimals={0}
+                                  step={1}
+                                />
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            {/* FAF1 */}
+                            <td className={`py-1 px-3 text-right ${selectedFaf === 'FAF1' ? 'bg-primary/10 font-bold' : 'bg-blue-500/5'}`}>
+                              {effFaf1 !== undefined ? (
+                                <EditableVar
+                                  value={effFaf1}
+                                  autoValue={origFaf1 ?? effFaf1}
+                                  isManual={Boolean(coletaTimeOverrides[c.id]?.faf1Sec !== undefined)}
+                                  onChange={val =>
+                                    setColetaTimeOverrides(prev => ({
+                                      ...prev,
+                                      [c.id]: { ...prev[c.id], faf1Sec: val }
+                                    }))
+                                  }
+                                  onReset={() =>
+                                    setColetaTimeOverrides(prev => {
+                                      const next = { ...prev };
+                                      if (next[c.id]) {
+                                        delete next[c.id].faf1Sec;
+                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                      }
+                                      return next;
+                                    })
+                                  }
+                                  unit="s"
+                                  decimals={0}
+                                  step={1}
+                                />
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            {/* FAF / TFINAL */}
+                            <td className={`py-1 px-3 text-right ${selectedFaf === 'FAF' ? 'bg-primary/10 font-bold' : 'bg-blue-500/5'}`}>
                               {effOmThr !== undefined ? (
                                 <EditableVar
                                   value={effOmThr}
@@ -1312,6 +1559,7 @@ export function MetodologiaModal({
                     </tbody>
                   </table>
                 </div>
+                )}
               </div>
             </div>
           )}
@@ -1548,7 +1796,7 @@ export function MetodologiaModal({
                             <td className="py-2 px-3 border-l border-outline-variant bg-rose-500/10">
                               <EditableVar
                                 value={currentRwyParam.speedsArr[w]}
-                                autoValue={baseRwy.speedsArr[w]}
+                                autoValue={autoRunwayParams[currentRwyParam.id]?.speedsArr[w] ?? baseRwy.speedsArr[w]}
                                 isManual={isManualSpdArr}
                                 onChange={val => setOverride(`spdArr_${currentRwyParam.id}_${w}`, val)}
                                 onReset={() => setOverride(`spdArr_${currentRwyParam.id}_${w}`, null)}
@@ -1560,7 +1808,7 @@ export function MetodologiaModal({
                             <td className="py-2 px-3 border-l border-outline-variant bg-rose-500/10">
                               <EditableVar
                                 value={currentRwyParam.topd[w]}
-                                autoValue={baseRwy.topd[w]}
+                                autoValue={autoRunwayParams[currentRwyParam.id]?.topd[w] ?? baseRwy.topd[w]}
                                 isManual={isManualTopd}
                                 onChange={val => setOverride(`topd_${currentRwyParam.id}_${w}`, val)}
                                 onReset={() => setOverride(`topd_${currentRwyParam.id}_${w}`, null)}
@@ -1572,7 +1820,7 @@ export function MetodologiaModal({
                             <td className="py-2 px-3 bg-rose-500/10">
                               <EditableVar
                                 value={currentRwyParam.topp[w]}
-                                autoValue={baseRwy.topp[w]}
+                                autoValue={autoRunwayParams[currentRwyParam.id]?.topp[w] ?? baseRwy.topp[w]}
                                 isManual={isManualTopp}
                                 onChange={val => setOverride(`topp_${currentRwyParam.id}_${w}`, val)}
                                 onReset={() => setOverride(`topp_${currentRwyParam.id}_${w}`, null)}
@@ -1590,10 +1838,31 @@ export function MetodologiaModal({
 
                 {/* Linha C (NM) e Vm (kt) */}
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-3 p-3 bg-emerald-500/5 border border-emerald-500/30 rounded-lg text-xs font-data-mono">
-                  <div className="flex items-center justify-between px-2">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between px-2 gap-2">
                     <div>
-                      <span className="font-bold text-emerald-400">C - COMPRIMENTO DE APROXIMAÇÃO FINAL:</span>
-                      <span className="text-[10px] text-on-surface-variant block">Distância do ponto comum (OM / FAF) até a cabeceira (THR)</span>
+                      <div className="flex items-center gap-2 flex-wrap">
+                        <span className="font-bold text-emerald-400">C - COMPRIMENTO DE APROXIMAÇÃO FINAL:</span>
+                        <div className="inline-flex rounded-md border border-emerald-500/40 bg-surface-container-high/60 p-0.5">
+                          {(['FAF', 'FAF1', 'FAF2'] as const).map(fKey => (
+                            <button
+                              key={fKey}
+                              type="button"
+                              onClick={() => setSelectedFaf(fKey)}
+                              className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer transition-colors ${
+                                selectedFaf === fKey
+                                  ? 'bg-emerald-500 text-white shadow-xs'
+                                  : 'text-on-surface-variant hover:text-emerald-300'
+                              }`}
+                              title={`Calcular velocidades na aproximação a partir de ${fKey}`}
+                            >
+                              {fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+                      <span className="text-[10px] text-on-surface-variant block">
+                        Distância do fixo {selectedFaf === 'FAF' ? 'FAF/OM' : selectedFaf} até a cabeceira (THR)
+                      </span>
                     </div>
                     <EditableVar
                       value={currentRwyParam.cNm}

@@ -1824,6 +1824,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           flights={flights}
           currentAd={ad}
           rwys={rwys}
+          fafs={fafs}
         />
       )}
       {showTutorialModal && (

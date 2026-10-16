@@ -33,13 +33,66 @@ export interface ColetaRow {
   runway: string;
   twy?: string;
   toppSec?: number;
-  omThrSec?: number;
+  omThrSec?: number; // OM/THR ou TFINAL
+  fafSec?: number;   // Tempo FAF até THR (s)
+  faf1Sec?: number;  // Tempo FAF1 até THR (s)
+  faf2Sec?: number;  // Tempo FAF2 até THR (s)
   ingressoSec?: number;
   corridaSec?: number;
   topdSec?: number;
   observacao?: string;
   regra?: 'VFR' | 'IFR';
   data?: string;
+  eobt?: string;
+  eldt?: string;
+}
+
+export const AD_NAMES: Record<string, string> = {
+  SBFZ: 'Aeroporto Internacional de Fortaleza – Pinto Martins',
+  SBSP: 'Aeroporto de São Paulo / Congonhas',
+  SBGR: 'Aeroporto Internacional de São Paulo / Guarulhos',
+  SBRJ: 'Aeroporto Santos Dumont',
+  SBGL: 'Aeroporto Internacional Tom Jobim / Galeão',
+  SBBR: 'Aeroporto Internacional de Brasília – Pres. Juscelino Kubitschek',
+  SBCF: 'Aeroporto Internacional de Confins – Tancredo Neves',
+  SBKP: 'Aeroporto Internacional de Viracopos',
+  SBCT: 'Aeroporto Internacional Afonso Pena – Curitiba',
+  SBPA: 'Aeroporto Internacional Salgado Filho – Porto Alegre',
+  SBEG: 'Aeroporto Internacional Eduardo Gomes – Manaus',
+  SBSV: 'Aeroporto Internacional de Salvador – Dep. Luís Eduardo Magalhães',
+  SBRF: 'Aeroporto Internacional do Recife – Guararapes',
+  SBBH: 'Aeroporto da Pampulha – Carlos Drummond de Andrade',
+  SBJR: 'Aeroporto de Jacarepaguá – Roberto Marinho',
+  SBBE: 'Aeroporto Internacional Val-de-Cans – Belém',
+  SBGO: 'Aeroporto Internacional Santa Genoveva – Goiânia',
+  SBCY: 'Aeroporto Internacional de Cuiabá – Marechal Rondon',
+  SBNF: 'Aeroporto Internacional de Navegantes',
+  SBFL: 'Aeroporto Internacional Hercílio Luz – Florianópolis',
+  SBMG: 'Aeroporto Regional de Maringá',
+  SBLO: 'Aeroporto de Londrina',
+  SBVT: 'Aeroporto de Vitória – Eurico de Aguiar Salles',
+  SBPS: 'Aeroporto Internacional de Porto Seguro',
+  SBIL: 'Aeroporto Jorge Amado – Ilhéus',
+  SBDN: 'Aeroporto Estadual de Presidente Prudente',
+  SBUR: 'Aeroporto de Uberaba',
+  SBMK: 'Aeroporto de Montes Claros',
+  SBPV: 'Aeroporto Internacional Gov. Jorge Teixeira de Oliveira – Porto Velho',
+  SBRB: 'Aeroporto Internacional de Rio Branco – Plácido de Castro',
+  SBMQ: 'Aeroporto Internacional de Macapá',
+  SBSL: 'Aeroporto Internacional de São Luís – Mal. Cunha Machado',
+  SBTE: 'Aeroporto Senador Petrônio Portella – Teresina',
+  SBJP: 'Aeroporto Internacional Presidente Castro Pinto – João Pessoa',
+  SBMO: 'Aeroporto Internacional Zumbi dos Palmares – Maceió',
+  SBAJ: 'Aeroporto Internacional Santa Maria – Aracaju',
+  SBCG: 'Aeroporto Internacional de Campo Grande',
+  SBBW: 'Aeroporto de Barra do Garças',
+  SBUG: 'Aeroporto Rubem Berta – Uruguaiana'
+};
+
+export function getAdFullName(icao: string): string {
+  if (!icao) return 'Aeroporto';
+  const clean = icao.trim().toUpperCase();
+  return AD_NAMES[clean] || `Aeroporto de ${clean}`;
 }
 
 export interface RunwayCalculationResult {
