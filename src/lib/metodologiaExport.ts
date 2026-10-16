@@ -10,6 +10,19 @@ import {
   WAKE_ORDER
 } from './metodologia';
 
+export interface Assinante {
+  nome: string;
+  cargo: string;
+}
+
+export interface SecaoCustomizada {
+  id: string;
+  titulo: string;
+  conteudo: string;
+  imagemUrl?: string;
+  imagemLegenda?: string;
+}
+
 export interface ParecerMetadata {
   numero: string;
   data: string;
@@ -19,13 +32,16 @@ export interface ParecerMetadata {
   nomeAeroporto: string;
   sistemaPistas: string;
   periodoAnalise: string;
-  elaboradoPorNome: string;
-  elaboradoPorCargo: string;
+  elaboradores: Assinante[];
+  elaboradoPorNome?: string;
+  elaboradoPorCargo?: string;
   revisadoPorNome: string;
   revisadoPorCargo: string;
   aprovadoPorNome: string;
   aprovadoPorCargo: string;
+  documentacaoAnalisada: string[];
   acoesRecomendadas: string[];
+  secoesCustomizadas: SecaoCustomizada[];
 }
 
 export const DEFAULT_PARECER_METADATA: ParecerMetadata = {
@@ -37,17 +53,32 @@ export const DEFAULT_PARECER_METADATA: ParecerMetadata = {
   nomeAeroporto: 'Aeroporto Internacional Val-de-Cans – Belém',
   sistemaPistas: '07/25',
   periodoAnalise: 'Período de coleta operacional recente',
+  elaboradores: [
+    {
+      nome: 'Robson Costa Cassemiro',
+      cargo: '1S QSS BCT - Encarregado da Seção de Capacidade ATC'
+    }
+  ],
   elaboradoPorNome: 'Robson Costa Cassemiro',
   elaboradoPorCargo: '1S QSS BCT - Encarregado da Seção de Capacidade ATC',
   revisadoPorNome: 'Bruno Furtado Sá',
   revisadoPorCargo: '1T Esp Aer CTA - Chefe da Seção de Capacidade ATC',
   aprovadoPorNome: 'Eliseu Cavalcanti de Albuquerque',
   aprovadoPorCargo: 'Cap Esp CTA - Chefe da Subdivisão Estratégica',
+  documentacaoAnalisada: [
+    'Anuário Estatístico de Tráfego Aéreo do Departamento de Controle do Espaço Aéreo;',
+    'Informações Aeronáuticas do portal AISWEB (aisweb.decea.mil.br);',
+    'Modelo Operacional e Cartas de Acordo Operacional do aeródromo;',
+    'Manual do Comando da Aeronáutica – MCA 100-26 (Capacidade ATC);',
+    'Instrução do Comando da Aeronáutica – ICA 100-37 (Serviços de Tráfego Aéreo); e',
+    'Portaria DECEA/DNOR1 Nº 1.788, de 18 de junho de 2025.'
+  ],
   acoesRecomendadas: [
     'Avaliar a possibilidade de otimização das pistas de táxi para minimizar a necessidade de backtrack.',
     'Recomendar às empresas aéreas que iniciem o backtrack após o pouso na primeira área de giro disponível, visando à redução do TOPP.',
     'Manter o monitoramento contínuo da demanda de tráfego aéreo pelo CGNA para aplicação de medidas ATFM preventivas.'
-  ]
+  ],
+  secoesCustomizadas: []
 };
 
 /**
