@@ -31,6 +31,7 @@ export interface ParecerMetadata {
   icao: string;
   nomeAeroporto: string;
   sistemaPistas: string;
+  assunto?: string;
   periodoAnalise: string;
   elaboradores: Assinante[];
   elaboradoPorNome?: string;
@@ -269,18 +270,20 @@ export function exportMetodologiaToXlsx(
   if (obrasResult) {
     const obrasData = [
       ['ESTUDO DE REDUÇÃO DE CAPACIDADE DEVIDO A OBRAS'],
-      ['Tempo Adicional Pouso (ARR)', obrasResult.tempoAdicionalArrSec.toFixed(2), 'segundos'],
-      ['Tempo Adicional Decolagem (DEP)', obrasResult.tempoAdicionalDepSec.toFixed(2), 'segundos'],
       ['Nova Capacidade Balanceada', obrasResult.cspBalanceada, 'mov/hora'],
       ['Perda de Capacidade Total', `-${obrasResult.perdaCapacidadeTotal}`, 'mov/hora'],
       [],
-      ['Pista', 'α Original (s)', 'α com Obra (s)', 'Cap. ARR Original', 'Cap. ARR com Obra', 'β Original (s)', 'β com Obra (s)', 'Cap. DEP Original', 'Cap. DEP com Obra'],
+      ['Pista', 'Desloc. ARR (m)', 'Acréscimo ARR (s)', 'α Original (s)', 'α com Obra (s)', 'Cap. ARR Original', 'Cap. ARR com Obra', 'Desloc. DEP (m)', 'Acréscimo DEP (s)', 'β Original (s)', 'β com Obra (s)', 'Cap. DEP Original', 'Cap. DEP com Obra'],
       ...obrasResult.runwaysReduzidas.map(r => [
         r.runwayName,
+        r.distanciaArrMetros,
+        r.tempoAdicionalArrSec.toFixed(1),
         r.alphaOriginalSec.toFixed(1),
         r.alphaReduzidoSec.toFixed(1),
         r.capArrOriginal,
         r.capArrReduzida,
+        r.distanciaDepMetros,
+        r.tempoAdicionalDepSec.toFixed(1),
         r.betaOriginalSec.toFixed(1),
         r.betaReduzidoSec.toFixed(1),
         r.capDepOriginal,

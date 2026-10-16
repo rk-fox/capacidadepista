@@ -95,18 +95,27 @@ export interface SystemPistasResult {
   paresOrdenados: Array<{ a: number; d: number; total: number; isBalanced?: boolean }>;
 }
 
+export interface RunwayObraDisplacement {
+  distanciaArrMetros: number; // Distância acrescentada no pouso em metros
+  distanciaDepMetros: number; // Distância acrescentada na decolagem em metros
+}
+
 export interface ObrasReductionConfig {
-  distanciaArrMetros: number; // Distância acrescentada no pouso em metros (ex: 200m)
-  distanciaDepMetros: number; // Distância acrescentada na decolagem em metros (ex: 200m)
   taxiSpeedKt: number;        // Velocidade de taxiamento (padrão 20 kt)
+  referenceRwyId?: string;    // Cabeceira de referência
+  runwayDisplacements?: Record<string, RunwayObraDisplacement>; // Deslocamento específico por cabeceira
+  distanciaArrMetros?: number; // Compatibilidade legado
+  distanciaDepMetros?: number; // Compatibilidade legado
 }
 
 export interface ObrasReductionResult {
-  tempoAdicionalArrSec: number;
-  tempoAdicionalDepSec: number;
   runwaysReduzidas: Array<{
     runwayId: string;
     runwayName: string;
+    distanciaArrMetros: number;
+    distanciaDepMetros: number;
+    tempoAdicionalArrSec: number;
+    tempoAdicionalDepSec: number;
     alphaOriginalSec: number;
     alphaReduzidoSec: number;
     alphaReduzidoMin: number;
@@ -736,17 +745,25 @@ export function calculateObrasReduction(
   config: ObrasReductionConfig
 ): ObrasReductionResult {
   const taxiSpeed = config.taxiSpeedKt > 0 ? config.taxiSpeedKt : 20;
-
-  // Tempo adicional em segundos: (Dist_m / 1852) / TaxiSpeed_kt * 3600
-  const tempoAdicionalArrSec = ((config.distanciaArrMetros / 1852) / taxiSpeed) * 3600;
-  const tempoAdicionalDepSec = ((config.distanciaDepMetros / 1852) / taxiSpeed) * 3600;
-
   const totalPu = runwaysResults.reduce((acc, r) => acc + r.pu, 0) || 1;
 
   let alfabetaGlobalReduzidoMin = 0;
   let bufferGlobalReduzidoMin = 0;
 
   const runwaysReduzidas = runwaysResults.map(r => {
+    // Obter deslocamento específico da cabeceira ou fallback
+    const disp = config.runwayDisplacements?.[r.runwayId] ?? {
+      distanciaArrMetros: config.distanciaArrMetros ?? 0,
+      distanciaDepMetros: config.distanciaDepMetros ?? 0
+    };
+
+    const distArr = typeof disp.distanciaArrMetros === 'number' ? disp.distanciaArrMetros : 0;
+    const distDep = typeof disp.distanciaDepMetros === 'number' ? disp.distanciaDepMetros : 0;
+
+    // Tempo adicional em segundos: (Dist_m / 1852) / TaxiSpeed_kt * 3600
+    const tempoAdicionalArrSec = ((distArr / 1852) / taxiSpeed) * 3600;
+    const tempoAdicionalDepSec = ((distDep / 1852) / taxiSpeed) * 3600;
+
     const alphaReduzidoSec = r.alphaSec + tempoAdicionalArrSec;
     const betaReduzidoSec = r.betaSec + tempoAdicionalDepSec;
     const alphaReduzidoMin = alphaReduzidoSec / 60;
@@ -765,6 +782,10 @@ export function calculateObrasReduction(
     return {
       runwayId: r.runwayId,
       runwayName: r.runwayName,
+      distanciaArrMetros: distArr,
+      distanciaDepMetros: distDep,
+      tempoAdicionalArrSec,
+      tempoAdicionalDepSec,
       alphaOriginalSec: r.alphaSec,
       alphaReduzidoSec,
       alphaReduzidoMin,
@@ -809,8 +830,6 @@ export function calculateObrasReduction(
   const perdaCapacidadeTotal = Math.max(0, originalSystem.cspBalanceada - cspBalanceada);
 
   return {
-    tempoAdicionalArrSec,
-    tempoAdicionalDepSec,
     runwaysReduzidas,
     alfabetaGlobalReduzidoMin,
     bufferGlobalReduzidoMin,

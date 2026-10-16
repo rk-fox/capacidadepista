@@ -30,7 +30,8 @@ import {
   Plus,
   Trash2,
   Printer,
-  Sparkles
+  Sparkles,
+  ArrowRightLeft
 } from 'lucide-react';
 import { Flight } from '../types';
 import {
@@ -39,16 +40,14 @@ import {
   RunwayParam,
   ColetaRow,
   WAKE_ORDER,
-  PRESET_SBJR,
   DEFAULT_SIJ,
   DEFAULT_TIJ_DEP,
-  PRESET_SBSP,
-  PRESET_SBBR,
   SAMPLE_COLETAS_SBSP,
   calculateRunway,
   calculateSystemPistas,
   calculateObrasReduction,
   ObrasReductionConfig,
+  RunwayObraDisplacement,
   RunwayOverrides,
   SystemOverrides
 } from '../lib/metodologia';
@@ -77,30 +76,56 @@ export function MetodologiaModal({
   const [activeTab, setActiveTab] = useState<TabType>('COLETAS');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [selectedRwyId, setSelectedRwyId] = useState<string>(() => {
-    if (currentAd === 'SBJR') return '03';
-    if (currentAd === 'SBBR') return '11R';
-    return '17R';
+    if (rwys && rwys.length > 0) return rwys[0].replace(/\D/g, '') || rwys[0];
+    return '07';
   });
 
   // --- DADOS DO AERÓDROMO E CABECEIRAS (CUSTOMIZÁVEIS) ---
   const [icao, setIcao] = useState<string>(currentAd || 'SBSP');
   const [nomeAeroporto, setNomeAeroporto] = useState<string>(
-    currentAd === 'SBJR' ? 'Aeroporto de Jacarepaguá' :
-    currentAd === 'SBBE' ? 'Aeroporto Internacional Val-de-Cans – Belém' :
-    currentAd === 'SBBR' ? 'Aeroporto Internacional de Brasília – Pres. Juscelino Kubitschek' :
-    currentAd === 'SBGR' ? 'Aeroporto Internacional de São Paulo / Guarulhos' :
-    'Aeroporto de São Paulo / Congonhas'
+    currentAd ? `Aeroporto de ${currentAd}` : 'Aeroporto'
   );
   const [sistemaPistas, setSistemaPistas] = useState<string>(
-    currentAd === 'SBJR' ? '03/21' :
-    rwys && rwys.length >= 2 ? `${rwys[0]}/${rwys[1]}` : '17R/35L'
+    rwys && rwys.length >= 2 ? `${rwys[0]}/${rwys[1]}` :
+    rwys && rwys.length === 1 ? rwys[0] : '07/25'
   );
 
-  // Lista dinâmica de pistas do estudo (não fixa!)
+  // Lista dinâmica de pistas do estudo (customizável ou importada, sem presets fixos)
   const [studyRunways, setStudyRunways] = useState<RunwayParam[]>(() => {
-    if (currentAd === 'SBJR') return PRESET_SBJR.runways;
-    if (currentAd === 'SBBR') return PRESET_SBBR.runways;
-    return PRESET_SBSP.runways;
+    if (rwys && rwys.length > 0) {
+      return rwys.map(rwyName => ({
+        id: rwyName.replace(/\D/g, '') || rwyName,
+        name: rwyName.startsWith('RWY') ? rwyName : `RWY ${rwyName}`,
+        pu: 1 / rwys.length,
+        cNm: 9,
+        speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
+        speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
+        topp: { SUPER: 0, H: 60, M: 45, L: 45 },
+        topd: { SUPER: 0, H: 90, M: 70, L: 65 }
+      }));
+    }
+    return [
+      {
+        id: '07',
+        name: 'RWY 07',
+        pu: 0.5,
+        cNm: 9,
+        speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
+        speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
+        topp: { SUPER: 0, H: 60, M: 45, L: 45 },
+        topd: { SUPER: 0, H: 90, M: 70, L: 65 }
+      },
+      {
+        id: '25',
+        name: 'RWY 25',
+        pu: 0.5,
+        cNm: 9,
+        speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
+        speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
+        topp: { SUPER: 0, H: 60, M: 45, L: 45 },
+        topd: { SUPER: 0, H: 90, M: 70, L: 65 }
+      }
+    ];
   });
 
   // Modal para customizar aeródromo e cabeceiras
@@ -138,11 +163,13 @@ export function MetodologiaModal({
   const [manualOverrides, setManualOverrides] = useState<Record<string, number>>({});
 
   // Parâmetros de Redução Devido a Obras
-  const [obrasConfig, setObrasConfig] = useState<ObrasReductionConfig>({
+  const [obrasConfig, setObrasConfig] = useState<ObrasReductionConfig>(() => ({
     distanciaArrMetros: 200,
     distanciaDepMetros: 200,
-    taxiSpeedKt: 20
-  });
+    taxiSpeedKt: 20,
+    referenceRwyId: (rwys && rwys.length > 0) ? (rwys[0].replace(/\D/g, '') || rwys[0]) : '07',
+    runwayDisplacements: {}
+  }));
 
   // Helper de override manual
   const getOverride = (key: string, autoVal: number) => {
@@ -208,8 +235,8 @@ export function MetodologiaModal({
         if (searchFilter.trim()) {
           const q = searchFilter.toLowerCase();
           const m = c.matricula.toLowerCase().includes(q) ||
-                    c.tipo.toLowerCase().includes(q) ||
-                    (c.observacao || '').toLowerCase().includes(q);
+            c.tipo.toLowerCase().includes(q) ||
+            (c.observacao || '').toLowerCase().includes(q);
           if (!m) return false;
         }
 
@@ -246,7 +273,7 @@ export function MetodologiaModal({
         l: counts.L / total
       };
     }
-    return PRESET_SBSP.mix;
+    return { super: 0, h: 0.10, m: 0.70, l: 0.20 };
   }, [filteredColetas]);
 
   // Mix efetivo com possíveis overrides
@@ -544,10 +571,10 @@ export function MetodologiaModal({
     setIcao(currentAd || 'SBSP');
     const adName =
       currentAd === 'SBJR' ? 'Aeroporto de Jacarepaguá' :
-      currentAd === 'SBBE' ? 'Aeroporto Internacional Val-de-Cans – Belém' :
-      currentAd === 'SBBR' ? 'Aeroporto Internacional de Brasília – Pres. Juscelino Kubitschek' :
-      currentAd === 'SBGR' ? 'Aeroporto Internacional de São Paulo / Guarulhos' :
-      'Aeroporto de São Paulo / Congonhas';
+        currentAd === 'SBBE' ? 'Aeroporto Internacional Val-de-Cans – Belém' :
+          currentAd === 'SBBR' ? 'Aeroporto Internacional de Brasília – Pres. Juscelino Kubitschek' :
+            currentAd === 'SBGR' ? 'Aeroporto Internacional de São Paulo / Guarulhos' :
+              'Aeroporto de São Paulo / Congonhas';
     setNomeAeroporto(adName);
 
     if (rwys && rwys.length > 0) {
@@ -569,55 +596,94 @@ export function MetodologiaModal({
     setShowConfigModal(false);
   };
 
-  // Predefinição rápida
-  const handleApplyPreset = (presetKey: 'SBJR' | 'SBSP' | 'SBBR' | 'SBBE') => {
-    if (presetKey === 'SBJR') {
-      setIcao('SBJR');
-      setNomeAeroporto('Aeroporto de Jacarepaguá');
-      setSistemaPistas('03/21');
-      setStudyRunways(PRESET_SBJR.runways);
-      setSelectedRwyId('03');
-    } else if (presetKey === 'SBBE') {
-      setIcao('SBBE');
-      setNomeAeroporto('Aeroporto Internacional Val-de-Cans – Belém');
-      setSistemaPistas('07/25');
-      setStudyRunways([
-        {
-          id: '07',
-          name: 'RWY 07',
-          pu: 0.9966,
-          cNm: 9,
-          speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
-          speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
-          topp: { SUPER: 0, H: 60, M: 40, L: 40 },
-          topd: { SUPER: 0, H: 90, M: 70, L: 65 }
-        },
-        {
-          id: '25',
-          name: 'RWY 25',
-          pu: 0.0034,
-          cNm: 9,
-          speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
-          speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
-          topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-          topd: { SUPER: 0, H: 90, M: 75, L: 70 }
-        }
-      ]);
-      setSelectedRwyId('07');
-    } else if (presetKey === 'SBBR') {
-      setIcao('SBBR');
-      setNomeAeroporto('Aeroporto Internacional de Brasília');
-      setSistemaPistas('11R/29L - 11L/29R');
-      setStudyRunways(PRESET_SBBR.runways);
-      setSelectedRwyId('11R');
-    } else {
-      setIcao('SBSP');
-      setNomeAeroporto('Aeroporto de São Paulo / Congonhas');
-      setSistemaPistas('17R/35L');
-      setStudyRunways(PRESET_SBSP.runways);
-      setSelectedRwyId('17R');
+  // Helper para identificar a cabeceira oposta
+  const findOppositeRwy = (targetRwy: RunwayParam, allRwys: RunwayParam[]): RunwayParam | undefined => {
+    const numMatch = targetRwy.name.match(/\d+/);
+    if (numMatch) {
+      const num = parseInt(numMatch[0], 10);
+      const oppNum = (num + 18) % 36 || 36;
+      const oppPad = oppNum.toString().padStart(2, '0');
+      const found = allRwys.find(r => r.name.includes(oppPad) || r.id.includes(oppPad));
+      if (found) return found;
     }
-    setShowConfigModal(false);
+    if (allRwys.length === 2) {
+      return allRwys.find(r => r.id !== targetRwy.id);
+    }
+    return undefined;
+  };
+
+  const getRwyDisp = (rwyId: string): RunwayObraDisplacement => {
+    return obrasConfig.runwayDisplacements?.[rwyId] ?? {
+      distanciaArrMetros: obrasConfig.distanciaArrMetros ?? 200,
+      distanciaDepMetros: obrasConfig.distanciaDepMetros ?? 200
+    };
+  };
+
+  const updateRwyDisp = (rwyId: string, patch: Partial<RunwayObraDisplacement>) => {
+    setObrasConfig(prev => {
+      const current = prev.runwayDisplacements?.[rwyId] ?? {
+        distanciaArrMetros: prev.distanciaArrMetros ?? 200,
+        distanciaDepMetros: prev.distanciaDepMetros ?? 200
+      };
+      return {
+        ...prev,
+        runwayDisplacements: {
+          ...(prev.runwayDisplacements || {}),
+          [rwyId]: {
+            ...current,
+            ...patch
+          }
+        }
+      };
+    });
+  };
+
+  const mirrorReferenceToOpposite = (refId: string) => {
+    const refRwy = studyRunways.find(r => r.id === refId);
+    if (!refRwy) return;
+    const oppRwy = findOppositeRwy(refRwy, studyRunways);
+    if (!oppRwy) return;
+
+    const refDisp = getRwyDisp(refRwy.id);
+    setObrasConfig(prev => ({
+      ...prev,
+      runwayDisplacements: {
+        ...(prev.runwayDisplacements || {}),
+        [oppRwy.id]: {
+          distanciaArrMetros: refDisp.distanciaDepMetros,
+          distanciaDepMetros: refDisp.distanciaArrMetros
+        }
+      }
+    }));
+  };
+
+  const applyReferenceToAll = (refId: string) => {
+    const refDisp = getRwyDisp(refId);
+    setObrasConfig(prev => {
+      const newDisps: Record<string, RunwayObraDisplacement> = {};
+      studyRunways.forEach(r => {
+        newDisps[r.id] = { ...refDisp };
+      });
+      return {
+        ...prev,
+        runwayDisplacements: newDisps
+      };
+    });
+  };
+
+  const resetAllDisplacements = () => {
+    setObrasConfig(prev => {
+      const newDisps: Record<string, RunwayObraDisplacement> = {};
+      studyRunways.forEach(r => {
+        newDisps[r.id] = { distanciaArrMetros: 0, distanciaDepMetros: 0 };
+      });
+      return {
+        ...prev,
+        distanciaArrMetros: 0,
+        distanciaDepMetros: 0,
+        runwayDisplacements: newDisps
+      };
+    });
   };
 
   // Upload e importação de arquivo de planilha de coletas
@@ -703,9 +769,8 @@ export function MetodologiaModal({
       />
 
       <div
-        className={`bg-surface border border-outline-variant shadow-2xl flex flex-col transition-all duration-200 overflow-hidden ${
-          isFullscreen ? 'w-full h-full rounded-none' : 'w-full max-w-[96vw] h-[92vh] rounded-2xl'
-        }`}
+        className={`bg-surface border border-outline-variant shadow-2xl flex flex-col transition-all duration-200 overflow-hidden ${isFullscreen ? 'w-full h-full rounded-none' : 'w-full max-w-[96vw] h-[92vh] rounded-2xl'
+          }`}
       >
         {/* HEADER */}
         <header className="px-5 py-3.5 bg-surface-container border-b border-outline-variant flex items-center justify-between shrink-0">
@@ -933,11 +998,10 @@ export function MetodologiaModal({
                                 [rwy.id]: !active
                               })
                             }
-                            className={`px-2.5 py-1 rounded text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${
-                              active
-                                ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                                : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
-                            }`}
+                            className={`px-2.5 py-1 rounded text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${active
+                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
+                              : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
+                              }`}
                           >
                             {active ? <CheckSquare size={13} /> : <Square size={13} />}
                             {rwy.name}
@@ -963,11 +1027,10 @@ export function MetodologiaModal({
                                 [twy]: !active
                               })
                             }
-                            className={`px-2 py-0.5 rounded text-[11px] font-bold border transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-surface-container text-on-surface border-outline-variant'
-                                : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
-                            }`}
+                            className={`px-2 py-0.5 rounded text-[11px] font-bold border transition-colors cursor-pointer ${active
+                              ? 'bg-surface-container text-on-surface border-outline-variant'
+                              : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
+                              }`}
                           >
                             TWY {twy}
                           </button>
@@ -992,11 +1055,10 @@ export function MetodologiaModal({
                                 [w]: !active
                               })
                             }
-                            className={`px-2 py-1 rounded text-xs font-bold border transition-colors cursor-pointer ${
-                              active
-                                ? 'bg-primary/20 text-primary border-primary/40'
-                                : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
-                            }`}
+                            className={`px-2 py-1 rounded text-xs font-bold border transition-colors cursor-pointer ${active
+                              ? 'bg-primary/20 text-primary border-primary/40'
+                              : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
+                              }`}
                           >
                             {w}
                           </button>
@@ -1012,25 +1074,22 @@ export function MetodologiaModal({
                     <div className="flex gap-1">
                       <button
                         onClick={() => setFilterOpType('ALL')}
-                        className={`px-2 py-1 text-xs rounded font-bold cursor-pointer ${
-                          filterOpType === 'ALL' ? 'bg-primary text-on-primary' : 'bg-surface-container text-on-surface-variant'
-                        }`}
+                        className={`px-2 py-1 text-xs rounded font-bold cursor-pointer ${filterOpType === 'ALL' ? 'bg-primary text-on-primary' : 'bg-surface-container text-on-surface-variant'
+                          }`}
                       >
                         TODOS
                       </button>
                       <button
                         onClick={() => setFilterOpType('ARR')}
-                        className={`px-2 py-1 text-xs rounded font-bold cursor-pointer ${
-                          filterOpType === 'ARR' ? 'bg-emerald-500 text-white' : 'bg-surface-container text-on-surface-variant'
-                        }`}
+                        className={`px-2 py-1 text-xs rounded font-bold cursor-pointer ${filterOpType === 'ARR' ? 'bg-emerald-500 text-white' : 'bg-surface-container text-on-surface-variant'
+                          }`}
                       >
                         ARR
                       </button>
                       <button
                         onClick={() => setFilterOpType('DEP')}
-                        className={`px-2 py-1 text-xs rounded font-bold cursor-pointer ${
-                          filterOpType === 'DEP' ? 'bg-amber-500 text-white' : 'bg-surface-container text-on-surface-variant'
-                        }`}
+                        className={`px-2 py-1 text-xs rounded font-bold cursor-pointer ${filterOpType === 'DEP' ? 'bg-amber-500 text-white' : 'bg-surface-container text-on-surface-variant'
+                          }`}
                       >
                         DEP
                       </button>
@@ -1086,9 +1145,8 @@ export function MetodologiaModal({
                         return (
                           <tr
                             key={c.id}
-                            className={`hover:bg-surface-container-high/30 transition-opacity ${
-                              isIgnored ? 'opacity-35 bg-surface-container-lowest/80' : ''
-                            }`}
+                            className={`hover:bg-surface-container-high/30 transition-opacity ${isIgnored ? 'opacity-35 bg-surface-container-lowest/80' : ''
+                              }`}
                           >
                             <td className="py-2 px-2 text-center">
                               <input
@@ -1115,15 +1173,14 @@ export function MetodologiaModal({
                             <td className="py-2 px-3 font-semibold">{c.tipo}</td>
                             <td className="py-2 px-3">
                               <span
-                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                  c.esteira === 'H'
-                                    ? 'bg-amber-500/20 text-amber-300'
-                                    : c.esteira === 'M'
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${c.esteira === 'H'
+                                  ? 'bg-amber-500/20 text-amber-300'
+                                  : c.esteira === 'M'
                                     ? 'bg-blue-500/20 text-blue-300'
                                     : c.esteira === 'SUPER'
-                                    ? 'bg-purple-500/20 text-purple-300'
-                                    : 'bg-emerald-500/20 text-emerald-300'
-                                }`}
+                                      ? 'bg-purple-500/20 text-purple-300'
+                                      : 'bg-emerald-500/20 text-emerald-300'
+                                  }`}
                               >
                                 {c.esteira}
                               </span>
@@ -1332,11 +1389,10 @@ export function MetodologiaModal({
                       return (
                         <div
                           key={rwy.id}
-                          className={`p-3 rounded-lg border transition-all ${
-                            isManual
-                              ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
-                              : 'bg-surface-container-lowest border-outline-variant'
-                          }`}
+                          className={`p-3 rounded-lg border transition-all ${isManual
+                            ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
+                            : 'bg-surface-container-lowest border-outline-variant'
+                            }`}
                         >
                           <div className="flex items-center justify-between mb-1.5">
                             <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-2">
@@ -1383,11 +1439,10 @@ export function MetodologiaModal({
                     <button
                       key={rwy.id}
                       onClick={() => setSelectedRwyId(rwy.id)}
-                      className={`px-3.5 py-1.5 rounded-lg text-xs font-label-caps font-bold transition-all cursor-pointer ${
-                        selectedRwyId === rwy.id
-                          ? 'bg-primary text-on-primary shadow-md'
-                          : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface'
-                      }`}
+                      className={`px-3.5 py-1.5 rounded-lg text-xs font-label-caps font-bold transition-all cursor-pointer ${selectedRwyId === rwy.id
+                        ? 'bg-primary text-on-primary shadow-md'
+                        : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface'
+                        }`}
                     >
                       {rwy.name} (PU: {(rwy.pu * 100).toFixed(0)}%)
                     </button>
@@ -1450,10 +1505,10 @@ export function MetodologiaModal({
                           w === 'SUPER'
                             ? effectiveMix.super
                             : w === 'H'
-                            ? effectiveMix.h
-                            : w === 'M'
-                            ? effectiveMix.m
-                            : effectiveMix.l;
+                              ? effectiveMix.h
+                              : w === 'M'
+                                ? effectiveMix.m
+                                : effectiveMix.l;
 
                         const isManualSpdArr = `spdArr_${currentRwyParam.id}_${w}` in manualOverrides;
                         const isManualTopp = `topp_${currentRwyParam.id}_${w}` in manualOverrides;
@@ -1637,11 +1692,10 @@ export function MetodologiaModal({
                     <button
                       key={rwy.id}
                       onClick={() => setSelectedRwyId(rwy.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-label-caps font-bold transition-all cursor-pointer ${
-                        selectedRwyId === rwy.id
-                          ? 'bg-primary text-on-primary shadow-md'
-                          : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface'
-                      }`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-label-caps font-bold transition-all cursor-pointer ${selectedRwyId === rwy.id
+                        ? 'bg-primary text-on-primary shadow-md'
+                        : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface'
+                        }`}
                     >
                       {rwy.name}
                     </button>
@@ -1899,11 +1953,10 @@ export function MetodologiaModal({
                     <button
                       key={rwy.id}
                       onClick={() => setSelectedRwyId(rwy.id)}
-                      className={`px-3 py-1.5 rounded-lg text-xs font-label-caps font-bold transition-all cursor-pointer ${
-                        selectedRwyId === rwy.id
-                          ? 'bg-primary text-on-primary shadow-md'
-                          : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface'
-                      }`}
+                      className={`px-3 py-1.5 rounded-lg text-xs font-label-caps font-bold transition-all cursor-pointer ${selectedRwyId === rwy.id
+                        ? 'bg-primary text-on-primary shadow-md'
+                        : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface'
+                        }`}
                     >
                       {rwy.name}
                     </button>
@@ -2153,9 +2206,8 @@ export function MetodologiaModal({
                         {systemResult.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-1 font-bold text-emerald-400 border-r border-outline-variant ${
-                              p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
-                            }`}
+                            className={`px-3 py-1 font-bold text-emerald-400 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
+                              }`}
                           >
                             A
                           </td>
@@ -2165,9 +2217,8 @@ export function MetodologiaModal({
                         {systemResult.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-2 font-bold text-emerald-300 border-r border-outline-variant ${
-                              p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
-                            }`}
+                            className={`px-3 py-2 font-bold text-emerald-300 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
+                              }`}
                           >
                             {p.a}
                           </td>
@@ -2177,9 +2228,8 @@ export function MetodologiaModal({
                         {systemResult.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-2 font-bold text-amber-300 border-r border-outline-variant ${
-                              p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
-                            }`}
+                            className={`px-3 py-2 font-bold text-amber-300 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
+                              }`}
                           >
                             {p.d}
                           </td>
@@ -2189,9 +2239,8 @@ export function MetodologiaModal({
                         {systemResult.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-1 font-bold text-amber-400 border-r border-outline-variant ${
-                              p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
-                            }`}
+                            className={`px-3 py-1 font-bold text-amber-400 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
+                              }`}
                           >
                             D
                           </td>
@@ -2207,8 +2256,8 @@ export function MetodologiaModal({
           {activeTab === 'OBRAS' && (
             <div className="space-y-6">
               <MetodologiaHelpCard tabKey="OBRAS" />
-              <div className="bg-surface-container border border-amber-500/40 p-5 rounded-xl shadow-sm">
-                <div className="flex items-center justify-between pb-3 border-b border-outline-variant mb-4">
+              <div className="bg-surface-container border border-amber-500/40 p-5 rounded-xl shadow-sm space-y-4">
+                <div className="flex items-center justify-between pb-3 border-b border-outline-variant">
                   <div className="flex items-center gap-3">
                     <div className="p-2 bg-amber-500/20 text-amber-300 rounded-lg">
                       <Construction size={22} />
@@ -2218,7 +2267,7 @@ export function MetodologiaModal({
                         ESTUDO DE REDUÇÃO DE CAPACIDADE DEVIDO A OBRAS
                       </h3>
                       <p className="text-xs text-on-surface-variant font-body-md">
-                        Informe o deslocamento adicional imposto no táxi durante pousos e decolagens
+                        Informe o deslocamento adicional imposto no táxi durante pousos e decolagens para cada cabeceira
                       </p>
                     </div>
                   </div>
@@ -2234,54 +2283,12 @@ export function MetodologiaModal({
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-                  <div className="p-3.5 bg-surface-container-lowest border border-outline-variant rounded-xl">
-                    <span className="text-xs font-label-caps font-bold text-primary block mb-1">
-                      DESLOCAMENTO ADICIONAL (POUSO / ARR)
-                    </span>
-                    <div className="flex items-center gap-2 my-2">
-                      <input
-                        type="number"
-                        step={10}
-                        value={obrasConfig.distanciaArrMetros}
-                        onChange={e =>
-                          setObrasConfig({ ...obrasConfig, distanciaArrMetros: parseFloat(e.target.value) || 0 })
-                        }
-                        className="w-28 px-2.5 py-1.5 font-data-mono text-base font-bold rounded border border-outline-variant bg-surface-container text-primary"
-                      />
-                      <span className="text-xs font-data-mono text-on-surface-variant">metros</span>
-                    </div>
-                    <div className="text-[11px] font-data-mono text-emerald-400">
-                      Acréscimo no α: +{obrasResult.tempoAdicionalArrSec.toFixed(2)}s
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 bg-surface-container-lowest border border-outline-variant rounded-xl">
-                    <span className="text-xs font-label-caps font-bold text-primary block mb-1">
-                      DESLOCAMENTO ADICIONAL (DECOLAGEM / DEP)
-                    </span>
-                    <div className="flex items-center gap-2 my-2">
-                      <input
-                        type="number"
-                        step={10}
-                        value={obrasConfig.distanciaDepMetros}
-                        onChange={e =>
-                          setObrasConfig({ ...obrasConfig, distanciaDepMetros: parseFloat(e.target.value) || 0 })
-                        }
-                        className="w-28 px-2.5 py-1.5 font-data-mono text-base font-bold rounded border border-outline-variant bg-surface-container text-primary"
-                      />
-                      <span className="text-xs font-data-mono text-on-surface-variant">metros</span>
-                    </div>
-                    <div className="text-[11px] font-data-mono text-amber-400">
-                      Acréscimo no β: +{obrasResult.tempoAdicionalDepSec.toFixed(2)}s
-                    </div>
-                  </div>
-
-                  <div className="p-3.5 bg-surface-container-lowest border border-outline-variant rounded-xl">
-                    <span className="text-xs font-label-caps font-bold text-primary block mb-1">
-                      VELOCIDADE DE TÁXI ESTIMADA
-                    </span>
-                    <div className="flex items-center gap-2 my-2">
+                {/* Barra de Controles Globais e de Referência */}
+                <div className="p-3.5 bg-surface-container-lowest border border-outline-variant rounded-xl flex flex-wrap items-center justify-between gap-3">
+                  <div className="flex items-center gap-4 flex-wrap">
+                    {/* Velocidade de táxi */}
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-label-caps font-bold text-primary">VELOCIDADE DE TÁXI:</span>
                       <input
                         type="number"
                         step={1}
@@ -2289,14 +2296,163 @@ export function MetodologiaModal({
                         onChange={e =>
                           setObrasConfig({ ...obrasConfig, taxiSpeedKt: parseFloat(e.target.value) || 20 })
                         }
-                        className="w-28 px-2.5 py-1.5 font-data-mono text-base font-bold rounded border border-outline-variant bg-surface-container text-primary"
+                        className="w-20 px-2.5 py-1 font-data-mono text-xs font-bold rounded border border-outline-variant bg-surface-container text-primary"
                       />
                       <span className="text-xs font-data-mono text-on-surface-variant">nós (kt)</span>
                     </div>
-                    <div className="text-[11px] font-body-md text-on-surface-variant">
-                      Fórmula: <code>(Dist / 1852) / Vtaxi × 3600</code>
+
+                    {/* Cabeceira de Referência */}
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs font-label-caps font-bold text-amber-300">CABECEIRA REFERÊNCIA:</span>
+                      <select
+                        value={obrasConfig.referenceRwyId || studyRunways[0]?.id || ''}
+                        onChange={e => setObrasConfig({ ...obrasConfig, referenceRwyId: e.target.value })}
+                        className="px-2.5 py-1 text-xs font-data-mono font-bold rounded border border-amber-500/40 bg-surface-container text-amber-300 cursor-pointer"
+                      >
+                        {studyRunways.map(r => (
+                          <option key={r.id} value={r.id}>
+                            {r.name}
+                          </option>
+                        ))}
+                      </select>
                     </div>
                   </div>
+
+                  {/* Ações Rápidas */}
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {(() => {
+                      const currentRef = studyRunways.find(r => r.id === (obrasConfig.referenceRwyId || studyRunways[0]?.id));
+                      const opp = currentRef ? findOppositeRwy(currentRef, studyRunways) : undefined;
+                      if (!opp || !currentRef) return null;
+                      return (
+                        <button
+                          type="button"
+                          onClick={() => mirrorReferenceToOpposite(currentRef.id)}
+                          className="px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
+                          title={`Espelha os valores: DEP de ${currentRef.name} vai para ARR de ${opp.name}, e ARR de ${currentRef.name} vai para DEP de ${opp.name}`}
+                        >
+                          <ArrowRightLeft size={13} />
+                          Espelhar na {opp.name} (DEP ⇄ ARR)
+                        </button>
+                      );
+                    })()}
+
+                    <button
+                      type="button"
+                      onClick={() => applyReferenceToAll(obrasConfig.referenceRwyId || studyRunways[0]?.id)}
+                      className="px-3 py-1.5 bg-surface-container-high hover:bg-surface-container-highest text-on-surface rounded-lg text-xs font-label-caps font-bold border border-outline-variant cursor-pointer transition-colors"
+                      title="Aplica os mesmos deslocamentos da cabeceira de referência em todas as cabeceiras"
+                    >
+                      Replicar em Todas
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={resetAllDisplacements}
+                      className="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 rounded-lg text-xs font-label-caps font-bold border border-rose-500/30 cursor-pointer transition-colors"
+                    >
+                      Zerar Obras
+                    </button>
+                  </div>
+                </div>
+
+                {/* Grid de Cards de Deslocamento por Cabeceira */}
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {studyRunways.map(rwy => {
+                    const disp = getRwyDisp(rwy.id);
+                    const isRef = (obrasConfig.referenceRwyId || studyRunways[0]?.id) === rwy.id;
+                    const opp = findOppositeRwy(rwy, studyRunways);
+                    const taxiSpeed = obrasConfig.taxiSpeedKt > 0 ? obrasConfig.taxiSpeedKt : 20;
+                    const tempoArrSec = ((disp.distanciaArrMetros / 1852) / taxiSpeed) * 3600;
+                    const tempoDepSec = ((disp.distanciaDepMetros / 1852) / taxiSpeed) * 3600;
+
+                    return (
+                      <div
+                        key={rwy.id}
+                        className={`p-4 rounded-xl border transition-all ${
+                          isRef
+                            ? 'bg-amber-500/5 border-amber-500/40 shadow-sm'
+                            : 'bg-surface-container-lowest border-outline-variant'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between pb-2 mb-3 border-b border-outline-variant/60">
+                          <div className="flex items-center gap-2">
+                            <span className="font-label-caps text-sm font-bold text-primary">{rwy.name}</span>
+                            <span className="text-[11px] font-data-mono text-on-surface-variant">
+                              (PU: {(rwy.pu * 100).toFixed(1)}%)
+                            </span>
+                            {isRef ? (
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold font-data-mono bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                                REFERÊNCIA
+                              </span>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setObrasConfig(prev => ({ ...prev, referenceRwyId: rwy.id }))}
+                                className="text-[10px] font-label-caps text-on-surface-variant hover:text-amber-300 underline cursor-pointer"
+                              >
+                                Tornar Referência
+                              </button>
+                            )}
+                          </div>
+
+                          {opp && (
+                            <button
+                              type="button"
+                              onClick={() => mirrorReferenceToOpposite(rwy.id)}
+                              className="text-[10px] font-label-caps font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer"
+                              title={`Espelha na oposta ${opp.name}: DEP desta → ARR da oposta, ARR desta → DEP da oposta`}
+                            >
+                              <ArrowRightLeft size={11} />
+                              Espelhar na {opp.name}
+                            </button>
+                          )}
+                        </div>
+
+                        <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                          {/* Deslocamento ARR */}
+                          <div className="p-3 bg-surface-container/60 rounded-lg border border-outline-variant/40">
+                            <span className="text-[11px] font-label-caps font-bold text-primary block mb-1">
+                              DESLOCAMENTO ADICIONAL (POUSO / ARR)
+                            </span>
+                            <div className="flex items-center gap-2 my-1.5">
+                              <input
+                                type="number"
+                                step={10}
+                                value={disp.distanciaArrMetros}
+                                onChange={e => updateRwyDisp(rwy.id, { distanciaArrMetros: parseFloat(e.target.value) || 0 })}
+                                className="w-24 px-2 py-1 font-data-mono text-sm font-bold rounded border border-outline-variant bg-surface-container-high text-primary"
+                              />
+                              <span className="text-xs font-data-mono text-on-surface-variant">metros</span>
+                            </div>
+                            <div className="text-[11px] font-data-mono text-emerald-400">
+                              Acréscimo no α: +{tempoArrSec.toFixed(2)}s
+                            </div>
+                          </div>
+
+                          {/* Deslocamento DEP */}
+                          <div className="p-3 bg-surface-container/60 rounded-lg border border-outline-variant/40">
+                            <span className="text-[11px] font-label-caps font-bold text-primary block mb-1">
+                              DESLOCAMENTO ADICIONAL (DECOLAGEM / DEP)
+                            </span>
+                            <div className="flex items-center gap-2 my-1.5">
+                              <input
+                                type="number"
+                                step={10}
+                                value={disp.distanciaDepMetros}
+                                onChange={e => updateRwyDisp(rwy.id, { distanciaDepMetros: parseFloat(e.target.value) || 0 })}
+                                className="w-24 px-2 py-1 font-data-mono text-sm font-bold rounded border border-outline-variant bg-surface-container-high text-primary"
+                              />
+                              <span className="text-xs font-data-mono text-on-surface-variant">metros</span>
+                            </div>
+                            <div className="text-[11px] font-data-mono text-amber-400">
+                              Acréscimo no β: +{tempoDepSec.toFixed(2)}s
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -2310,9 +2466,11 @@ export function MetodologiaModal({
                     <thead>
                       <tr className="bg-surface-container-high text-on-surface-variant font-label-caps text-[11px] border-b border-outline-variant">
                         <th className="py-2.5 px-3 text-left">PISTA</th>
+                        <th className="py-2.5 px-3">DESLOC. ARR</th>
                         <th className="py-2.5 px-3">α ORIGINAL</th>
                         <th className="py-2.5 px-3 text-rose-300">α COM OBRA</th>
                         <th className="py-2.5 px-3">CAP. ARR</th>
+                        <th className="py-2.5 px-3">DESLOC. DEP</th>
                         <th className="py-2.5 px-3">β ORIGINAL</th>
                         <th className="py-2.5 px-3 text-rose-300">β COM OBRA</th>
                         <th className="py-2.5 px-3">CAP. DEP</th>
@@ -2322,6 +2480,7 @@ export function MetodologiaModal({
                       {obrasResult.runwaysReduzidas.map(r => (
                         <tr key={r.runwayId} className="hover:bg-surface-container-high/30">
                           <td className="py-2.5 px-3 text-left font-bold text-primary">{r.runwayName}</td>
+                          <td className="py-2.5 px-3 text-emerald-400 font-semibold">{r.distanciaArrMetros}m (+{r.tempoAdicionalArrSec.toFixed(1)}s)</td>
                           <td className="py-2.5 px-3">{r.alphaOriginalSec.toFixed(1)}s</td>
                           <td className="py-2.5 px-3 font-bold text-rose-400">
                             {r.alphaReduzidoSec.toFixed(1)}s ({r.alphaReduzidoMin.toFixed(2)}m)
@@ -2329,6 +2488,7 @@ export function MetodologiaModal({
                           <td className="py-2.5 px-3 font-semibold">
                             {r.capArrOriginal} → <span className="text-rose-400 font-bold">{r.capArrReduzida}</span>
                           </td>
+                          <td className="py-2.5 px-3 text-amber-400 font-semibold">{r.distanciaDepMetros}m (+{r.tempoAdicionalDepSec.toFixed(1)}s)</td>
                           <td className="py-2.5 px-3">{r.betaOriginalSec.toFixed(1)}s</td>
                           <td className="py-2.5 px-3 font-bold text-rose-400">
                             {r.betaReduzidoSec.toFixed(1)}s ({r.betaReduzidoMin.toFixed(2)}m)
@@ -2342,7 +2502,7 @@ export function MetodologiaModal({
                   </table>
                 </div>
 
-                <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center justify-between font-data-mono">
+                <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center justify-between font-data-mono flex-wrap gap-3">
                   <div>
                     <span className="font-label-caps text-xs text-rose-300 font-bold block">
                       NOVA CAPACIDADE BALANCEADA COM OBRAS:
@@ -2354,6 +2514,13 @@ export function MetodologiaModal({
                   <div className="text-right">
                     <span className="text-xs text-on-surface-variant block">Capacidade Pré-Obras:</span>
                     <span className="text-lg font-bold text-primary">{systemResult.cspBalanceada} mov/h</span>
+                    <span className="text-xs text-rose-400 block font-bold">
+                      Redução: -{obrasResult.perdaCapacidadeTotal} mov/h (
+                      {systemResult.cspBalanceada > 0
+                        ? ((obrasResult.perdaCapacidadeTotal / systemResult.cspBalanceada) * 100).toFixed(1)
+                        : 0}
+                      %)
+                    </span>
                   </div>
                 </div>
               </div>
@@ -2543,36 +2710,10 @@ export function MetodologiaModal({
               <div className="pt-3 border-t border-outline-variant flex items-center justify-between">
                 <button
                   onClick={handleImportBaseConfig}
-                  className="text-xs text-primary font-bold underline cursor-pointer"
+                  className="text-xs text-primary font-bold underline cursor-pointer hover:text-primary/80 transition-colors"
                 >
                   Importar Configurações da Sessão Atual
                 </button>
-                <div className="flex gap-1.5">
-                  <button
-                    onClick={() => handleApplyPreset('SBJR')}
-                    className="px-2 py-1 text-[11px] bg-primary/20 text-primary font-bold rounded cursor-pointer"
-                  >
-                    Preset SBJR
-                  </button>
-                  <button
-                    onClick={() => handleApplyPreset('SBBE')}
-                    className="px-2 py-1 text-[11px] bg-surface-container-high rounded text-on-surface cursor-pointer"
-                  >
-                    Preset SBBE
-                  </button>
-                  <button
-                    onClick={() => handleApplyPreset('SBSP')}
-                    className="px-2 py-1 text-[11px] bg-surface-container-high rounded text-on-surface cursor-pointer"
-                  >
-                    Preset SBSP
-                  </button>
-                  <button
-                    onClick={() => handleApplyPreset('SBBR')}
-                    className="px-2 py-1 text-[11px] bg-surface-container-high rounded text-on-surface cursor-pointer"
-                  >
-                    Preset SBBR
-                  </button>
-                </div>
               </div>
             </div>
 
@@ -2622,21 +2763,19 @@ function TabButton({
   return (
     <button
       onClick={onClick}
-      className={`px-3.5 py-3 font-label-caps text-xs font-bold flex items-center gap-2 border-b-2 transition-all whitespace-nowrap cursor-pointer ${
-        active
-          ? 'border-primary text-primary bg-surface/50'
-          : 'border-transparent text-on-surface-variant hover:text-on-surface hover:bg-surface-container'
-      }`}
+      className={`px-3.5 py-3 font-label-caps text-xs font-bold flex items-center gap-2 border-b-2 transition-all whitespace-nowrap cursor-pointer ${active
+        ? 'border-primary text-primary bg-surface/50'
+        : 'border-transparent text-on-surface-variant hover:text-on-surface hover:bg-surface-container'
+        }`}
     >
       {icon}
       <span>{label}</span>
       {badge && (
         <span
-          className={`px-1.5 py-0.2 rounded text-[10px] ${
-            active
-              ? 'bg-primary/20 text-primary border border-primary/40'
-              : 'bg-surface-container-high text-on-surface-variant'
-          }`}
+          className={`px-1.5 py-0.2 rounded text-[10px] ${active
+            ? 'bg-primary/20 text-primary border border-primary/40'
+            : 'bg-surface-container-high text-on-surface-variant'
+            }`}
         >
           {badge}
         </span>
@@ -2729,11 +2868,10 @@ export function EditableVar({
           ? `Valor manual: ${displayVal.toFixed(decimals)}${unit || ''} (Automático: ${autoDisplayVal.toFixed(decimals)}${unit || ''}). Clique com botão direito ou no ↺ para restaurar.`
           : `Clique para editar manualmente este valor.`
       }
-      className={`group relative inline-flex items-center gap-1 justify-end px-1.5 py-0.5 rounded cursor-pointer transition-all select-none ${
-        isManual
-          ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.25)] hover:bg-amber-500/30'
-          : 'hover:bg-surface-container-high/60 border border-transparent hover:border-outline-variant/60 text-on-surface'
-      } ${className}`}
+      className={`group relative inline-flex items-center gap-1 justify-end px-1.5 py-0.5 rounded cursor-pointer transition-all select-none ${isManual
+        ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.25)] hover:bg-amber-500/30'
+        : 'hover:bg-surface-container-high/60 border border-transparent hover:border-outline-variant/60 text-on-surface'
+        } ${className}`}
     >
       {isManual && (
         <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Valor alterado manualmente" />

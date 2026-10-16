@@ -71,6 +71,7 @@ export function ParecerTecnicoModal({
     icao,
     nomeAeroporto,
     sistemaPistas,
+    assunto: `CAPACIDADE DO SISTEMA DE PISTAS ${sistemaPistas} DO ${nomeAeroporto.toUpperCase()} (${icao.toUpperCase()}).`,
     elaboradores: DEFAULT_PARECER_METADATA.elaboradores || [
       {
         nome: DEFAULT_PARECER_METADATA.elaboradoPorNome || 'Robson Costa Cassemiro',
@@ -106,8 +107,14 @@ export function ParecerTecnicoModal({
 
   const handlePrint = () => {
     setIsEditing(false);
+    const origTitle = document.title;
+    const docSubject = metadata.assunto || `CAPACIDADE DO SISTEMA DE PISTAS ${metadata.sistemaPistas} DO ${metadata.nomeAeroporto} (${metadata.icao})`;
+    document.title = docSubject;
     setTimeout(() => {
       window.print();
+      setTimeout(() => {
+        document.title = origTitle;
+      }, 1000);
     }, 150);
   };
 
@@ -290,8 +297,19 @@ export function ParecerTecnicoModal({
                   </div>
                 </div>
               </div>
-              <div className="p-2.5 font-bold uppercase bg-slate-50">
-                Assunto: CAPACIDADE DO SISTEMA DE PISTAS {metadata.sistemaPistas} DO {metadata.nomeAeroporto} ({metadata.icao}).
+              <div className="p-2.5 font-bold uppercase bg-slate-50 flex items-center gap-2">
+                <span className="shrink-0 text-slate-800">Assunto:</span>
+                {isEditing ? (
+                  <input
+                    type="text"
+                    value={metadata.assunto ?? `CAPACIDADE DO SISTEMA DE PISTAS ${metadata.sistemaPistas} DO ${metadata.nomeAeroporto} (${metadata.icao}).`}
+                    onChange={e => setMetadata({ ...metadata, assunto: e.target.value })}
+                    className="border border-slate-400 px-2 py-0.5 text-xs w-full uppercase font-bold text-slate-900 bg-white"
+                    placeholder="Digite o assunto do parecer..."
+                  />
+                ) : (
+                  <span>{metadata.assunto || `CAPACIDADE DO SISTEMA DE PISTAS ${metadata.sistemaPistas} DO ${metadata.nomeAeroporto} (${metadata.icao}).`}</span>
+                )}
               </div>
             </div>
 
