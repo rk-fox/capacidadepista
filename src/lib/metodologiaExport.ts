@@ -113,7 +113,7 @@ export function exportMetodologiaToXlsx(
     [`AERÓDROMO: ${icao} - ${nomeAeroporto}`],
     ['DATA DA EXPORTAÇÃO:', new Date().toLocaleString('pt-BR')],
     [],
-    ['#', 'Matrícula', 'Tipo', 'Esteira', 'Pista', 'TWY', 'TOPP (s)', 'OM/THR (s)', 'TOPD (s)', 'Ingresso (s)', 'Corrida (s)', 'Regra', 'Observação', 'Data']
+    ['#', 'Matrícula', 'Tipo', 'Esteira', 'Pista', 'TWY', 'TOPP (s)', 'FAF2 (s)', 'FAF1 (s)', 'FAF (s)', 'TOPD (s)', 'Ingresso (s)', 'Corrida (s)', 'Regra', 'Observação', 'Data']
   ];
   const coletasRows = coletas.map((c, i) => [
     i + 1,
@@ -123,7 +123,9 @@ export function exportMetodologiaToXlsx(
     c.runway,
     c.twy || '',
     c.toppSec !== undefined ? c.toppSec : '',
-    c.omThrSec !== undefined ? c.omThrSec : '',
+    c.faf2Sec !== undefined ? c.faf2Sec : '',
+    c.faf1Sec !== undefined ? c.faf1Sec : '',
+    c.fafSec !== undefined ? c.fafSec : (c.omThrSec !== undefined ? c.omThrSec : ''),
     c.topdSec !== undefined ? c.topdSec : '',
     c.ingressoSec !== undefined ? c.ingressoSec : '',
     c.corridaSec !== undefined ? c.corridaSec : '',
@@ -348,7 +350,7 @@ export async function parseColetasFile(file: File): Promise<{
     reader.onload = e => {
       try {
         const data = new Uint8Array(e.target?.result as ArrayBuffer);
-        const wb = XLSX.read(data, { type: 'array' });
+        const wb = XLSX.read(data, { type: 'array', raw: true, cellDates: false });
 
         // Procura a aba de coletas prioritária
         let sheetName = wb.SheetNames.find(s =>
@@ -359,7 +361,7 @@ export async function parseColetasFile(file: File): Promise<{
         ) || wb.SheetNames[0];
 
         const ws = wb.Sheets[sheetName];
-        const rawJson: any[] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '' });
+        const rawJson: any[] = XLSX.utils.sheet_to_json(ws, { header: 1, defval: '', raw: true });
 
         let headerRowIndex = -1;
         let colMap: Record<string, number> = {};

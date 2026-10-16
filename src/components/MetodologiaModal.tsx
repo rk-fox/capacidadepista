@@ -1319,24 +1319,24 @@ export function MetodologiaModal({
                         <th className="py-2.5 px-3">ESTEIRA</th>
                         <th className="py-2.5 px-3">RWY</th>
                         <th className="py-2.5 px-3">TWY</th>
-                        <th className="py-2.5 px-3 text-right bg-emerald-500/10 text-emerald-400">TOPP (s)</th>
-                        <th className={`py-2.5 px-3 text-right ${selectedFaf === 'FAF2' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
+                        <th className="py-2.5 px-3 text-right bg-emerald-500/10 text-emerald-400 whitespace-nowrap">TOPP (s)</th>
+                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF2' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
                           FAF2 (s) {selectedFaf === 'FAF2' && '★'}
                         </th>
-                        <th className={`py-2.5 px-3 text-right ${selectedFaf === 'FAF1' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
+                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF1' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
                           FAF1 (s) {selectedFaf === 'FAF1' && '★'}
                         </th>
-                        <th className={`py-2.5 px-3 text-right ${selectedFaf === 'FAF' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/10 text-blue-400'}`}>
-                          FAF / TFINAL (s) {selectedFaf === 'FAF' && '★'}
+                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/10 text-blue-400'}`}>
+                          FAF (s) {selectedFaf === 'FAF' && '★'}
                         </th>
-                        <th className="py-2.5 px-3 text-right bg-amber-500/10 text-amber-400">TOPD (s)</th>
+                        <th className="py-2.5 px-3 text-right bg-amber-500/10 text-amber-400 whitespace-nowrap">TOPD (s)</th>
                         <th className="py-2.5 px-3">REGRA</th>
                         <th className="py-2.5 px-3">OBSERVAÇÃO</th>
                         <th className="py-2.5 px-3">DATA</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-outline-variant/60">
-                      {coletas.map((c, idx) => {
+                      {filteredColetas.map((c, idx) => {
                         const isIgnored = Boolean(ignoredColetaIds[c.id]);
                         const origTopp = c.toppSec;
                         const origOmThr = c.omThrSec;
