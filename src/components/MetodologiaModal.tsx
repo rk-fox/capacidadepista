@@ -153,6 +153,27 @@ export function MetodologiaModal({
   // Fixo FAF selecionado como referência para C, TFINAL e velocidade de aproximação
   const [selectedFaf, setSelectedFaf] = useState<'FAF' | 'FAF1' | 'FAF2'>('FAF');
 
+  // Configuração individual dos até 3 FAFs (distância C em NM e tempo de referência em segundos)
+  const [fafConfigs, setFafConfigs] = useState<Record<'FAF' | 'FAF1' | 'FAF2', { distNm: number | ''; tempoSec: number | '' }>>(() => {
+    const faf2Dist = fafs && fafs[0] ? parseFloat(fafs[0].replace(/[^0-9.]/g, '')) || '' : '';
+    const faf1Dist = fafs && fafs[1] ? parseFloat(fafs[1].replace(/[^0-9.]/g, '')) || '' : '';
+    const fafDist = fafs && fafs[2] ? parseFloat(fafs[2].replace(/[^0-9.]/g, '')) || 5.0 : 5.0;
+    return {
+      FAF2: { distNm: faf2Dist, tempoSec: '' },
+      FAF1: { distNm: faf1Dist, tempoSec: '' },
+      FAF: { distNm: fafDist, tempoSec: 130 }
+    };
+  });
+
+  // Distância C efetiva do FAF selecionado (NM)
+  const activeFafDistNm = useMemo(() => {
+    const cfg = fafConfigs[selectedFaf];
+    if (cfg && typeof cfg.distNm === 'number' && cfg.distNm > 0) {
+      return cfg.distNm;
+    }
+    return 5.0;
+  }, [fafConfigs, selectedFaf]);
+
   // Coletas de dados locais (inicia vazia, sem dados de SBSP pré-carregados)
   const [coletas, setColetas] = useState<ColetaRow[]>([]);
 
@@ -307,11 +328,19 @@ export function MetodologiaModal({
 
   // Helper para obter o tempo TFINAL da coleta conforme o FAF selecionado
   const getColetaTfinal = useCallback((c: ColetaRow, fafChoice: 'FAF' | 'FAF1' | 'FAF2'): number | undefined => {
-    if (fafChoice === 'FAF2' && c.faf2Sec !== undefined && c.faf2Sec > 0) return c.faf2Sec;
-    if (fafChoice === 'FAF1' && c.faf1Sec !== undefined && c.faf1Sec > 0) return c.faf1Sec;
-    if (c.fafSec !== undefined && c.fafSec > 0) return c.fafSec;
-    return c.omThrSec;
-  }, []);
+    const ov = coletaTimeOverrides[c.id];
+    if (fafChoice === 'FAF2') {
+      const val = ov?.faf2Sec ?? c.faf2Sec;
+      if (val !== undefined && val > 0) return val;
+    } else if (fafChoice === 'FAF1') {
+      const val = ov?.faf1Sec ?? c.faf1Sec;
+      if (val !== undefined && val > 0) return val;
+    } else {
+      const val = ov?.omThrSec ?? c.fafSec ?? c.omThrSec;
+      if (val !== undefined && val > 0) return val;
+    }
+    return undefined;
+  }, [coletaTimeOverrides]);
 
   // 1.1 CÁLCULO AUTOMÁTICO DE VELOCIDADES (Vi / Vap), TOPP E TOPD A PARTIR DAS COLETAS
   // V = round( C / (Tfinal / 3600) ) = round( (C * 3600) / Tfinal )
@@ -352,23 +381,36 @@ export function MetodologiaModal({
         wColetas.forEach(c => {
           const tfin = getColetaTfinal(c, selectedFaf);
           if (tfin !== undefined && tfin > 0) arrTfinals.push(tfin);
-          if (c.toppSec !== undefined && c.toppSec > 0) arrTopps.push(c.toppSec);
+          const toppVal = coletaTimeOverrides[c.id]?.toppSec ?? c.toppSec;
+          if (toppVal !== undefined && toppVal > 0) arrTopps.push(toppVal);
         });
 
         // DEP: TOPD
         const depTopds: number[] = [];
         wColetas.forEach(c => {
-          if (c.topdSec !== undefined && c.topdSec > 0) depTopds.push(c.topdSec);
+          const topdVal = coletaTimeOverrides[c.id]?.topdSec ?? c.topdSec;
+          if (topdVal !== undefined && topdVal > 0) depTopds.push(topdVal);
         });
 
         counts[w].arr = arrTfinals.length;
         counts[w].dep = depTopds.length;
 
+        const effDist = activeFafDistNm;
         if (arrTfinals.length > 0) {
           const meanTfin = arrTfinals.reduce((a, b) => a + b, 0) / arrTfinals.length;
           avgTfinal[w] = meanTfin;
           if (meanTfin > 0) {
-            const computedSpeed = Math.round((rwy.cNm * 3600) / meanTfin);
+            const computedSpeed = Math.round((effDist * 3600) / meanTfin);
+            if (computedSpeed > 30 && computedSpeed < 350) {
+              spd[w] = computedSpeed;
+            }
+          }
+        } else {
+          // Se não houver dados coletados dessa esteira, calcula com o tempo padrão do FAF ativo
+          const cfg = fafConfigs[selectedFaf];
+          if (cfg && typeof cfg.tempoSec === 'number' && cfg.tempoSec > 0) {
+            avgTfinal[w] = cfg.tempoSec;
+            const computedSpeed = Math.round((effDist * 3600) / cfg.tempoSec);
             if (computedSpeed > 30 && computedSpeed < 350) {
               spd[w] = computedSpeed;
             }
@@ -388,7 +430,7 @@ export function MetodologiaModal({
     });
 
     return result;
-  }, [studyRunways, filteredColetas, selectedFaf, getColetaTfinal]);
+  }, [studyRunways, filteredColetas, selectedFaf, getColetaTfinal, activeFafDistNm, fafConfigs, coletaTimeOverrides]);
 
   // 2. PARÂMETROS EFETIVOS DAS PISTAS
   const effectiveRunways: RunwayParam[] = useMemo(() => {
@@ -397,7 +439,7 @@ export function MetodologiaModal({
       const basePu = isRwyClosed ? 0 : r.pu;
 
       const puVal = getOverride(`pu_${r.id}`, basePu).effective;
-      const cVal = getOverride(`c_${r.id}`, r.cNm).effective;
+      const cVal = getOverride(`c_${r.id}`, activeFafDistNm || r.cNm).effective;
 
       const autoP = autoRunwayParams[r.id] || {
         speedsArr: r.speedsArr,
@@ -443,7 +485,7 @@ export function MetodologiaModal({
         topd
       };
     });
-  }, [studyRunways, manualOverrides, filterActiveRwys]);
+  }, [studyRunways, manualOverrides, filterActiveRwys, activeFafDistNm, autoRunwayParams]);
 
   // Seletor de cabeceira atual
   const currentRwyParam = effectiveRunways.find(r => r.id === selectedRwyId) || effectiveRunways[0] || {
@@ -721,6 +763,17 @@ export function MetodologiaModal({
     setIcao(activeIcao);
     setNomeAeroporto(getAdFullName(activeIcao));
 
+    if (fafs && fafs.length > 0) {
+      const faf2Dist = fafs[0] ? parseFloat(fafs[0].replace(/[^0-9.]/g, '')) || '' : '';
+      const faf1Dist = fafs[1] ? parseFloat(fafs[1].replace(/[^0-9.]/g, '')) || '' : '';
+      const fafDist = fafs[2] ? parseFloat(fafs[2].replace(/[^0-9.]/g, '')) || 5.0 : 5.0;
+      setFafConfigs(prev => ({
+        FAF2: { ...prev.FAF2, distNm: faf2Dist },
+        FAF1: { ...prev.FAF1, distNm: faf1Dist },
+        FAF: { ...prev.FAF, distNm: fafDist }
+      }));
+    }
+
     if (validRwys.length > 0) {
       setSistemaPistas(validRwys.join('/'));
       const puEach = 1 / validRwys.length;
@@ -728,7 +781,7 @@ export function MetodologiaModal({
         id: rName.replace(/^RWY\s*/i, ''),
         name: rName.startsWith('RWY') ? rName : `RWY ${rName}`,
         pu: puEach,
-        cNm: 5,
+        cNm: activeFafDistNm || 5,
         speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
         speedsDep: { SUPER: 0, H: 155, M: 150, L: 120 },
         topp: { SUPER: 0, H: 60, M: 45, L: 45 },
@@ -1257,21 +1310,26 @@ export function MetodologiaModal({
                     FIXO FAF UTILIZADO PARA O CÁLCULO (C / TFINAL / VELOCIDADE):
                   </span>
                   <div className="inline-flex rounded-lg border border-outline-variant bg-surface-container-lowest p-0.5">
-                    {(['FAF', 'FAF1', 'FAF2'] as const).map(fafKey => (
-                      <button
-                        key={fafKey}
-                        type="button"
-                        onClick={() => setSelectedFaf(fafKey)}
-                        className={`px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer ${
-                          selectedFaf === fafKey
-                            ? 'bg-primary text-on-primary shadow-xs font-bold'
-                            : 'text-on-surface-variant hover:text-primary'
-                        }`}
-                        title={`Utilizar tempos de ${fafKey} como TFINAL para calcular a velocidade de aproximação`}
-                      >
-                        {fafKey === 'FAF' ? 'FAF (OM/THR)' : fafKey}
-                      </button>
-                    ))}
+                    {(['FAF', 'FAF1', 'FAF2'] as const).map(fafKey => {
+                      const dist = fafConfigs[fafKey]?.distNm;
+                      const label = fafKey === 'FAF' ? 'FAF (OM/THR)' : fafKey;
+                      const distStr = dist ? ` (${dist} NM)` : '';
+                      return (
+                        <button
+                          key={fafKey}
+                          type="button"
+                          onClick={() => setSelectedFaf(fafKey)}
+                          className={`px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer ${
+                            selectedFaf === fafKey
+                              ? 'bg-primary text-on-primary shadow-xs font-bold'
+                              : 'text-on-surface-variant hover:text-primary'
+                          }`}
+                          title={`Utilizar tempos de ${fafKey}${distStr} como TFINAL para calcular a velocidade de aproximação`}
+                        >
+                          {label}{distStr}
+                        </button>
+                      );
+                    })}
                   </div>
                 </div>
                 <span className="text-[11px] text-on-surface-variant">
@@ -1395,158 +1453,140 @@ export function MetodologiaModal({
                             </td>
                             <td className="py-2 px-3">{c.runway}</td>
                             <td className="py-2 px-3 text-on-surface-variant">{c.twy || '-'}</td>
+                            {/* TOPP */}
                             <td className="py-1 px-3 text-right bg-emerald-500/5">
-                              {effTopp !== undefined ? (
-                                <EditableVar
-                                  value={effTopp}
-                                  autoValue={origTopp ?? effTopp}
-                                  isManual={Boolean(coletaTimeOverrides[c.id]?.toppSec !== undefined)}
-                                  onChange={val =>
-                                    setColetaTimeOverrides(prev => ({
-                                      ...prev,
-                                      [c.id]: { ...prev[c.id], toppSec: val }
-                                    }))
-                                  }
-                                  onReset={() =>
-                                    setColetaTimeOverrides(prev => {
-                                      const next = { ...prev };
-                                      if (next[c.id]) {
-                                        delete next[c.id].toppSec;
-                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
-                                      }
-                                      return next;
-                                    })
-                                  }
-                                  unit="s"
-                                  decimals={0}
-                                  step={1}
-                                />
-                              ) : (
-                                '-'
-                              )}
+                              <EditableVar
+                                value={effTopp}
+                                autoValue={origTopp}
+                                isManual={Boolean(coletaTimeOverrides[c.id]?.toppSec !== undefined)}
+                                onChange={val =>
+                                  setColetaTimeOverrides(prev => ({
+                                    ...prev,
+                                    [c.id]: { ...prev[c.id], toppSec: val }
+                                  }))
+                                }
+                                onReset={() =>
+                                  setColetaTimeOverrides(prev => {
+                                    const next = { ...prev };
+                                    if (next[c.id]) {
+                                      delete next[c.id].toppSec;
+                                      if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                    }
+                                    return next;
+                                  })
+                                }
+                                unit="s"
+                                decimals={0}
+                                step={1}
+                              />
                             </td>
                             {/* FAF2 */}
                             <td className={`py-1 px-3 text-right ${selectedFaf === 'FAF2' ? 'bg-primary/10 font-bold' : 'bg-blue-500/5'}`}>
-                              {effFaf2 !== undefined ? (
-                                <EditableVar
-                                  value={effFaf2}
-                                  autoValue={origFaf2 ?? effFaf2}
-                                  isManual={Boolean(coletaTimeOverrides[c.id]?.faf2Sec !== undefined)}
-                                  onChange={val =>
-                                    setColetaTimeOverrides(prev => ({
-                                      ...prev,
-                                      [c.id]: { ...prev[c.id], faf2Sec: val }
-                                    }))
-                                  }
-                                  onReset={() =>
-                                    setColetaTimeOverrides(prev => {
-                                      const next = { ...prev };
-                                      if (next[c.id]) {
-                                        delete next[c.id].faf2Sec;
-                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
-                                      }
-                                      return next;
-                                    })
-                                  }
-                                  unit="s"
-                                  decimals={0}
-                                  step={1}
-                                />
-                              ) : (
-                                '-'
-                              )}
+                              <EditableVar
+                                value={effFaf2}
+                                autoValue={origFaf2}
+                                isManual={Boolean(coletaTimeOverrides[c.id]?.faf2Sec !== undefined)}
+                                onChange={val =>
+                                  setColetaTimeOverrides(prev => ({
+                                    ...prev,
+                                    [c.id]: { ...prev[c.id], faf2Sec: val }
+                                  }))
+                                }
+                                onReset={() =>
+                                  setColetaTimeOverrides(prev => {
+                                    const next = { ...prev };
+                                    if (next[c.id]) {
+                                      delete next[c.id].faf2Sec;
+                                      if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                    }
+                                    return next;
+                                  })
+                                }
+                                unit="s"
+                                decimals={0}
+                                step={1}
+                              />
                             </td>
                             {/* FAF1 */}
                             <td className={`py-1 px-3 text-right ${selectedFaf === 'FAF1' ? 'bg-primary/10 font-bold' : 'bg-blue-500/5'}`}>
-                              {effFaf1 !== undefined ? (
-                                <EditableVar
-                                  value={effFaf1}
-                                  autoValue={origFaf1 ?? effFaf1}
-                                  isManual={Boolean(coletaTimeOverrides[c.id]?.faf1Sec !== undefined)}
-                                  onChange={val =>
-                                    setColetaTimeOverrides(prev => ({
-                                      ...prev,
-                                      [c.id]: { ...prev[c.id], faf1Sec: val }
-                                    }))
-                                  }
-                                  onReset={() =>
-                                    setColetaTimeOverrides(prev => {
-                                      const next = { ...prev };
-                                      if (next[c.id]) {
-                                        delete next[c.id].faf1Sec;
-                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
-                                      }
-                                      return next;
-                                    })
-                                  }
-                                  unit="s"
-                                  decimals={0}
-                                  step={1}
-                                />
-                              ) : (
-                                '-'
-                              )}
+                              <EditableVar
+                                value={effFaf1}
+                                autoValue={origFaf1}
+                                isManual={Boolean(coletaTimeOverrides[c.id]?.faf1Sec !== undefined)}
+                                onChange={val =>
+                                  setColetaTimeOverrides(prev => ({
+                                    ...prev,
+                                    [c.id]: { ...prev[c.id], faf1Sec: val }
+                                  }))
+                                }
+                                onReset={() =>
+                                  setColetaTimeOverrides(prev => {
+                                    const next = { ...prev };
+                                    if (next[c.id]) {
+                                      delete next[c.id].faf1Sec;
+                                      if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                    }
+                                    return next;
+                                  })
+                                }
+                                unit="s"
+                                decimals={0}
+                                step={1}
+                              />
                             </td>
-                            {/* FAF / TFINAL */}
+                            {/* FAF */}
                             <td className={`py-1 px-3 text-right ${selectedFaf === 'FAF' ? 'bg-primary/10 font-bold' : 'bg-blue-500/5'}`}>
-                              {effOmThr !== undefined ? (
-                                <EditableVar
-                                  value={effOmThr}
-                                  autoValue={origOmThr ?? effOmThr}
-                                  isManual={Boolean(coletaTimeOverrides[c.id]?.omThrSec !== undefined)}
-                                  onChange={val =>
-                                    setColetaTimeOverrides(prev => ({
-                                      ...prev,
-                                      [c.id]: { ...prev[c.id], omThrSec: val }
-                                    }))
-                                  }
-                                  onReset={() =>
-                                    setColetaTimeOverrides(prev => {
-                                      const next = { ...prev };
-                                      if (next[c.id]) {
-                                        delete next[c.id].omThrSec;
-                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
-                                      }
-                                      return next;
-                                    })
-                                  }
-                                  unit="s"
-                                  decimals={0}
-                                  step={1}
-                                />
-                              ) : (
-                                '-'
-                              )}
+                              <EditableVar
+                                value={effOmThr}
+                                autoValue={origOmThr}
+                                isManual={Boolean(coletaTimeOverrides[c.id]?.omThrSec !== undefined)}
+                                onChange={val =>
+                                  setColetaTimeOverrides(prev => ({
+                                    ...prev,
+                                    [c.id]: { ...prev[c.id], omThrSec: val }
+                                  }))
+                                }
+                                onReset={() =>
+                                  setColetaTimeOverrides(prev => {
+                                    const next = { ...prev };
+                                    if (next[c.id]) {
+                                      delete next[c.id].omThrSec;
+                                      if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                    }
+                                    return next;
+                                  })
+                                }
+                                unit="s"
+                                decimals={0}
+                                step={1}
+                              />
                             </td>
+                            {/* TOPD */}
                             <td className="py-1 px-3 text-right bg-amber-500/5">
-                              {effTopd !== undefined ? (
-                                <EditableVar
-                                  value={effTopd}
-                                  autoValue={origTopd ?? effTopd}
-                                  isManual={Boolean(coletaTimeOverrides[c.id]?.topdSec !== undefined)}
-                                  onChange={val =>
-                                    setColetaTimeOverrides(prev => ({
-                                      ...prev,
-                                      [c.id]: { ...prev[c.id], topdSec: val }
-                                    }))
-                                  }
-                                  onReset={() =>
-                                    setColetaTimeOverrides(prev => {
-                                      const next = { ...prev };
-                                      if (next[c.id]) {
-                                        delete next[c.id].topdSec;
-                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
-                                      }
-                                      return next;
-                                    })
-                                  }
-                                  unit="s"
-                                  decimals={0}
-                                  step={1}
-                                />
-                              ) : (
-                                '-'
-                              )}
+                              <EditableVar
+                                value={effTopd}
+                                autoValue={origTopd}
+                                isManual={Boolean(coletaTimeOverrides[c.id]?.topdSec !== undefined)}
+                                onChange={val =>
+                                  setColetaTimeOverrides(prev => ({
+                                    ...prev,
+                                    [c.id]: { ...prev[c.id], topdSec: val }
+                                  }))
+                                }
+                                onReset={() =>
+                                  setColetaTimeOverrides(prev => {
+                                    const next = { ...prev };
+                                    if (next[c.id]) {
+                                      delete next[c.id].topdSec;
+                                      if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                    }
+                                    return next;
+                                  })
+                                }
+                                unit="s"
+                                decimals={0}
+                                step={1}
+                              />
                             </td>
                             <td className="py-2 px-3 text-on-surface-variant">{c.regra || 'IFR'}</td>
                             <td className="py-2 px-3 text-on-surface-variant truncate max-w-[200px]" title={c.observacao}>
@@ -1866,7 +1906,7 @@ export function MetodologiaModal({
                     </div>
                     <EditableVar
                       value={currentRwyParam.cNm}
-                      autoValue={studyRunways.find(s => s.id === currentRwyParam.id)?.cNm ?? currentRwyParam.cNm}
+                      autoValue={activeFafDistNm || (studyRunways.find(s => s.id === currentRwyParam.id)?.cNm ?? currentRwyParam.cNm)}
                       isManual={`c_${currentRwyParam.id}` in manualOverrides}
                       onChange={val => setOverride(`c_${currentRwyParam.id}`, val)}
                       onReset={() => setOverride(`c_${currentRwyParam.id}`, null)}
@@ -3050,6 +3090,116 @@ export function MetodologiaModal({
                 </div>
               </div>
 
+              {/* CONFIGURAÇÃO DOS FIXOS DE APROXIMAÇÃO FINAL (C / TFINAL / VELOCIDADE) */}
+              <div className="pt-3 border-t border-outline-variant space-y-2">
+                <div>
+                  <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-1.5">
+                    <MapPin size={14} className="text-primary" />
+                    CONFIGURAÇÃO DOS FIXOS DE APROXIMAÇÃO FINAL (C / TFINAL):
+                  </span>
+                  <p className="text-[10px] text-on-surface-variant font-data-mono mt-0.5">
+                    Defina a distância (C em NM) e tempo de referência (s) de até 3 fixos. O fixo selecionado determina C e a velocidade média das aeronaves até o final dos cálculos.
+                  </p>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                  {(['FAF2', 'FAF1', 'FAF'] as const).map(fKey => {
+                    const cfg = fafConfigs[fKey];
+                    const isSelected = selectedFaf === fKey;
+                    const dist = typeof cfg.distNm === 'number' ? cfg.distNm : 0;
+                    const tempo = typeof cfg.tempoSec === 'number' ? cfg.tempoSec : 0;
+                    const refSpeed = dist > 0 && tempo > 0 ? Math.round((dist * 3600) / tempo) : null;
+
+                    return (
+                      <div
+                        key={fKey}
+                        onClick={() => setSelectedFaf(fKey)}
+                        className={`p-3 rounded-xl border transition-all cursor-pointer ${
+                          isSelected
+                            ? 'bg-primary/10 border-primary shadow-xs ring-1 ring-primary/40'
+                            : 'bg-surface-container-lowest border-outline-variant/60 hover:border-outline-variant'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between mb-2">
+                          <label className="flex items-center gap-1.5 cursor-pointer font-bold text-xs text-primary">
+                            <input
+                              type="radio"
+                              name="selectedFafConfigModal"
+                              checked={isSelected}
+                              onChange={() => setSelectedFaf(fKey)}
+                              className="accent-primary cursor-pointer w-3.5 h-3.5"
+                            />
+                            <span>{fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}</span>
+                          </label>
+                          {isSelected && (
+                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-primary text-on-primary">
+                              ATIVO
+                            </span>
+                          )}
+                        </div>
+
+                        <div className="space-y-1.5 text-xs font-data-mono">
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] text-on-surface-variant">Distância (C):</span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                step={0.1}
+                                min={0.5}
+                                max={30}
+                                placeholder="ex: 5.0"
+                                value={cfg.distNm}
+                                onClick={e => e.stopPropagation()}
+                                onChange={e => {
+                                  const val = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                  setFafConfigs(prev => ({
+                                    ...prev,
+                                    [fKey]: { ...prev[fKey], distNm: val }
+                                  }));
+                                }}
+                                className="w-16 px-1.5 py-0.5 text-right font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
+                              />
+                              <span className="text-[10px] text-on-surface-variant">NM</span>
+                            </div>
+                          </div>
+
+                          <div className="flex items-center justify-between gap-1">
+                            <span className="text-[10px] text-on-surface-variant">Tempo Padrão:</span>
+                            <div className="flex items-center gap-1">
+                              <input
+                                type="number"
+                                step={1}
+                                min={10}
+                                max={1200}
+                                placeholder="ex: 130"
+                                value={cfg.tempoSec}
+                                onClick={e => e.stopPropagation()}
+                                onChange={e => {
+                                  const val = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                  setFafConfigs(prev => ({
+                                    ...prev,
+                                    [fKey]: { ...prev[fKey], tempoSec: val }
+                                  }));
+                                }}
+                                className="w-16 px-1.5 py-0.5 text-right font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
+                              />
+                              <span className="text-[10px] text-on-surface-variant">s</span>
+                            </div>
+                          </div>
+
+                          <div className="pt-1 border-t border-outline-variant/30 flex items-center justify-between text-[10px]">
+                            <span className="text-on-surface-variant">Velocidade Ref:</span>
+                            <span className="font-bold text-emerald-400">
+                              {refSpeed ? `${refSpeed} kt` : '-'}
+                            </span>
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
               {/* Ações Rápidas */}
               <div className="pt-3 border-t border-outline-variant flex items-center justify-between">
                 <button
@@ -3139,10 +3289,11 @@ export function EditableVar({
   decimals = 2,
   step = 0.1,
   isPercentage = false,
-  className = ''
+  className = '',
+  placeholder = '-'
 }: {
-  value: number;
-  autoValue: number;
+  value?: number;
+  autoValue?: number;
   isManual: boolean;
   onChange: (val: number) => void;
   onReset: () => void;
@@ -3151,25 +3302,28 @@ export function EditableVar({
   step?: number;
   isPercentage?: boolean;
   className?: string;
+  placeholder?: string;
 }) {
   const [isEditing, setIsEditing] = useState(false);
-  const displayVal = isPercentage ? value * 100 : value;
-  const autoDisplayVal = isPercentage ? autoValue * 100 : autoValue;
-  const [tempVal, setTempVal] = useState(displayVal.toFixed(decimals));
+  const hasValue = value !== undefined && value !== null && !isNaN(value);
+  const displayVal = hasValue ? (isPercentage ? value! * 100 : value!) : undefined;
+  const autoDisplayVal = autoValue !== undefined && autoValue !== null && !isNaN(autoValue) ? (isPercentage ? autoValue * 100 : autoValue) : undefined;
+  const [tempVal, setTempVal] = useState(hasValue ? displayVal!.toFixed(decimals) : '');
 
   useEffect(() => {
-    setTempVal(displayVal.toFixed(decimals));
-  }, [displayVal, decimals]);
+    setTempVal(hasValue ? displayVal!.toFixed(decimals) : '');
+  }, [hasValue, displayVal, decimals]);
 
   const handleCommit = () => {
     setIsEditing(false);
-    const parsed = parseFloat(tempVal);
+    const parsed = parseFloat(tempVal.replace(',', '.'));
     if (isNaN(parsed)) {
-      setTempVal(displayVal.toFixed(decimals));
+      if (isManual) onReset();
+      setTempVal(hasValue ? displayVal!.toFixed(decimals) : '');
       return;
     }
     const finalVal = isPercentage ? parsed / 100 : parsed;
-    if (Math.abs(finalVal - autoValue) < 0.0001) {
+    if (autoValue !== undefined && Math.abs(finalVal - autoValue) < 0.0001) {
       onReset();
     } else {
       onChange(finalVal);
@@ -3183,13 +3337,14 @@ export function EditableVar({
           type="number"
           step={step}
           autoFocus
+          placeholder={placeholder}
           value={tempVal}
           onChange={e => setTempVal(e.target.value)}
           onKeyDown={e => {
             if (e.key === 'Enter') handleCommit();
             if (e.key === 'Escape') {
               setIsEditing(false);
-              setTempVal(displayVal.toFixed(decimals));
+              setTempVal(hasValue ? displayVal!.toFixed(decimals) : '');
             }
           }}
           onBlur={handleCommit}
@@ -3206,23 +3361,36 @@ export function EditableVar({
         e.preventDefault();
         if (isManual) onReset();
       }}
-      onClick={() => setIsEditing(true)}
+      onClick={() => {
+        setTempVal(hasValue ? displayVal!.toFixed(decimals) : '');
+        setIsEditing(true);
+      }}
       title={
         isManual
-          ? `Valor manual: ${displayVal.toFixed(decimals)}${unit || ''} (Automático: ${autoDisplayVal.toFixed(decimals)}${unit || ''}). Clique com botão direito ou no ↺ para restaurar.`
-          : `Clique para editar manualmente este valor.`
+          ? `Valor manual: ${displayVal !== undefined ? displayVal.toFixed(decimals) : ''}${unit || ''}${autoDisplayVal !== undefined ? ` (Automático: ${autoDisplayVal.toFixed(decimals)}${unit || ''})` : ''}. Clique com botão direito ou no ↺ para restaurar.`
+          : hasValue
+            ? `Clique para editar manualmente este valor.`
+            : `Clique para inserir um valor manualmente.`
       }
       className={`group relative inline-flex items-center gap-1 justify-end px-1.5 py-0.5 rounded cursor-pointer transition-all select-none ${isManual
         ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.25)] hover:bg-amber-500/30'
-        : 'hover:bg-surface-container-high/60 border border-transparent hover:border-outline-variant/60 text-on-surface'
+        : hasValue
+          ? 'hover:bg-surface-container-high/60 border border-transparent hover:border-outline-variant/60 text-on-surface'
+          : 'hover:bg-surface-container-high/40 text-on-surface-variant/40 hover:text-primary border border-dashed border-transparent hover:border-primary/40'
         } ${className}`}
     >
       {isManual && (
         <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Valor alterado manualmente" />
       )}
       <span className="font-data-mono text-xs text-right">
-        {displayVal.toFixed(decimals)}
-        {unit && <span className="text-[10px] ml-0.5 opacity-80">{unit}</span>}
+        {hasValue ? (
+          <>
+            {displayVal!.toFixed(decimals)}
+            {unit && <span className="text-[10px] ml-0.5 opacity-80">{unit}</span>}
+          </>
+        ) : (
+          <span className="opacity-60">{placeholder}</span>
+        )}
       </span>
       {isManual && (
         <button
