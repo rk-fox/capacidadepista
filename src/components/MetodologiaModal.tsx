@@ -131,6 +131,7 @@ export function MetodologiaModal({
   // Modal para customizar aeródromo e cabeceiras
   const [showConfigModal, setShowConfigModal] = useState(false);
   const [newRwyName, setNewRwyName] = useState('');
+  const [newRwyPu, setNewRwyPu] = useState('');
 
   // Modal do Parecer Técnico Oficial
   const [showParecerModal, setShowParecerModal] = useState(false);
@@ -533,13 +534,21 @@ export function MetodologiaModal({
       return;
     }
 
-    const defaultPu = 1 / (studyRunways.length + 1);
-    const updated = studyRunways.map(r => ({ ...r, pu: defaultPu }));
+    const customPuNum = parseFloat(newRwyPu);
+    let assignedPu: number;
+    let updatedRunways = [...studyRunways];
+
+    if (!isNaN(customPuNum) && customPuNum >= 0) {
+      assignedPu = customPuNum / 100;
+    } else {
+      assignedPu = 1 / (studyRunways.length + 1);
+      updatedRunways = studyRunways.map(r => ({ ...r, pu: assignedPu }));
+    }
 
     const newRwy: RunwayParam = {
       id: newId,
       name: `RWY ${newId}`,
-      pu: defaultPu,
+      pu: assignedPu,
       cNm: 5,
       speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
       speedsDep: { SUPER: 0, H: 155, M: 150, L: 120 },
@@ -547,9 +556,25 @@ export function MetodologiaModal({
       topd: { SUPER: 0, H: 90, M: 80, L: 75 }
     };
 
-    setStudyRunways([...updated, newRwy]);
+    setStudyRunways([...updatedRunways, newRwy]);
     setSelectedRwyId(newId);
     setNewRwyName('');
+    setNewRwyPu('');
+  };
+
+  // Atualizar PU individual de uma cabeceira
+  const handleUpdateRunwayPu = (rwyId: string, puPercent: number) => {
+    const clamped = Math.max(0, puPercent);
+    setStudyRunways(prev =>
+      prev.map(r => (r.id === rwyId ? { ...r, pu: clamped / 100 } : r))
+    );
+  };
+
+  // Dividir PU igualmente entre todas as cabeceiras ativas
+  const handleDividePuEqually = () => {
+    if (studyRunways.length === 0) return;
+    const equalPu = 1 / studyRunways.length;
+    setStudyRunways(prev => prev.map(r => ({ ...r, pu: equalPu })));
   };
 
   // Remover cabeceira
@@ -559,8 +584,7 @@ export function MetodologiaModal({
       return;
     }
     const filtered = studyRunways.filter(r => r.id !== rwyId);
-    const rebalancedPu = 1 / filtered.length;
-    setStudyRunways(filtered.map(r => ({ ...r, pu: rebalancedPu })));
+    setStudyRunways(filtered);
     if (selectedRwyId === rwyId) {
       setSelectedRwyId(filtered[0].id);
     }
@@ -927,21 +951,21 @@ export function MetodologiaModal({
         </nav>
 
         {/* BANNER DE INSTRUÇÕES DE EDIÇÃO INDIVIDUAL E RESET POR CLIQUE DIREITO */}
-        <div className="bg-amber-500/10 border-b border-amber-500/25 px-4 py-2 flex items-center justify-between text-xs font-data-mono text-amber-200 shrink-0">
+        <div className="bg-amber-100/90 dark:bg-amber-500/10 border-b border-amber-300 dark:border-amber-500/25 px-4 py-2 flex items-center justify-between text-xs font-data-mono text-amber-950 dark:text-amber-200 shrink-0">
           <div className="flex items-center gap-2">
-            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"></span>
+            <span className="w-2 h-2 rounded-full bg-amber-600 dark:bg-amber-400 animate-pulse shrink-0"></span>
             <span>
-              <strong>Edição de Variáveis:</strong> Qualquer variável pode receber valor manual. Valores alterados ficam destacados em amarelo. <strong>Clique com o botão direito</strong> sobre qualquer valor alterado (ou no ícone ↺) para restaurar o cálculo automático.
+              <strong className="text-amber-950 dark:text-amber-100 font-bold">Edição de Variáveis:</strong> Qualquer variável pode receber valor manual. Valores alterados ficam destacados em amarelo. <strong className="text-amber-950 dark:text-amber-100 font-bold">Clique com o botão direito</strong> sobre qualquer valor alterado (ou no ícone ↺) para restaurar o cálculo automático.
             </span>
           </div>
           {manualCount > 0 && (
             <div className="flex items-center gap-2 shrink-0 ml-3">
-              <span className="text-[11px] font-bold text-amber-300 bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/40">
+              <span className="text-[11px] font-bold text-amber-900 dark:text-amber-300 bg-amber-200/80 dark:bg-amber-500/20 px-2 py-0.5 rounded border border-amber-400 dark:border-amber-500/40">
                 {manualCount} {manualCount === 1 ? 'alteração ativa' : 'alterações ativas'}
               </span>
               <button
                 onClick={resetAllOverrides}
-                className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/40 border border-amber-500/50 rounded text-[11px] font-bold text-amber-100 flex items-center gap-1 cursor-pointer transition-colors"
+                className="px-2 py-0.5 bg-amber-200 hover:bg-amber-300 dark:bg-amber-500/20 dark:hover:bg-amber-500/40 border border-amber-400 dark:border-amber-500/50 rounded text-[11px] font-bold text-amber-950 dark:text-amber-100 flex items-center gap-1 cursor-pointer transition-colors shadow-sm"
                 title="Restaurar todas as variáveis alteradas para os valores automáticos originais"
               >
                 <RotateCcw size={11} /> Reset Geral
@@ -2668,19 +2692,43 @@ export function MetodologiaModal({
 
               {/* Gerenciador de Cabeceiras */}
               <div className="pt-2 border-t border-outline-variant">
-                <span className="font-label-caps text-xs font-bold text-primary block mb-2">
-                  CABECEIRAS ATIVAS NO ESTUDO:
-                </span>
-                <div className="space-y-2 max-h-[140px] overflow-y-auto pr-1">
+                <div className="flex items-center justify-between mb-2">
+                  <span className="font-label-caps text-xs font-bold text-primary">
+                    CABECEIRAS ATIVAS E UTILIZAÇÃO (PU):
+                  </span>
+                  <button
+                    type="button"
+                    onClick={handleDividePuEqually}
+                    className="text-[11px] font-label-caps font-bold text-amber-500 hover:text-amber-400 underline cursor-pointer"
+                    title="Distribui o PU igualmente entre todas as cabeceiras ativas"
+                  >
+                    Dividir Igualmente
+                  </button>
+                </div>
+
+                <div className="space-y-2 max-h-[160px] overflow-y-auto pr-1">
                   {studyRunways.map(rwy => (
                     <div
                       key={rwy.id}
-                      className="flex items-center justify-between p-2 bg-surface-container-lowest border border-outline-variant rounded-lg"
+                      className="flex items-center justify-between gap-3 p-2 bg-surface-container-lowest border border-outline-variant rounded-lg"
                     >
-                      <span className="font-bold text-primary">{rwy.name} (PU: {(rwy.pu * 100).toFixed(0)}%)</span>
+                      <span className="font-bold text-primary shrink-0">{rwy.name}</span>
+                      <div className="flex items-center gap-1.5 ml-auto">
+                        <span className="text-[11px] text-on-surface-variant font-data-mono">PU:</span>
+                        <input
+                          type="number"
+                          step={0.1}
+                          min={0}
+                          max={100}
+                          value={Number((rwy.pu * 100).toFixed(2))}
+                          onChange={e => handleUpdateRunwayPu(rwy.id, parseFloat(e.target.value) || 0)}
+                          className="w-20 px-2 py-1 font-data-mono text-xs font-bold text-right rounded border border-outline-variant bg-surface-container text-primary"
+                        />
+                        <span className="text-xs text-on-surface-variant font-data-mono">%</span>
+                      </div>
                       <button
                         onClick={() => handleRemoveRunway(rwy.id)}
-                        className="p-1 hover:bg-rose-500/20 text-rose-400 rounded cursor-pointer"
+                        className="p-1 hover:bg-rose-500/20 text-rose-400 rounded cursor-pointer shrink-0"
                         title="Remover cabeceira"
                       >
                         <Trash2 size={14} />
@@ -2688,6 +2736,20 @@ export function MetodologiaModal({
                     </div>
                   ))}
                 </div>
+
+                {/* Soma total do PU */}
+                {(() => {
+                  const totalPuPct = studyRunways.reduce((sum, r) => sum + r.pu * 100, 0);
+                  const is100 = Math.abs(totalPuPct - 100) < 0.1;
+                  return (
+                    <div className="flex items-center justify-between text-[11px] font-data-mono px-1 pt-1.5 text-on-surface-variant">
+                      <span>Total dos PUs:</span>
+                      <span className={`font-bold ${is100 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {totalPuPct.toFixed(1)}% {is100 ? '✓' : '(deve somar 100%)'}
+                      </span>
+                    </div>
+                  );
+                })()}
 
                 <div className="flex items-center gap-2 mt-3">
                   <input
@@ -2697,9 +2759,22 @@ export function MetodologiaModal({
                     onChange={e => setNewRwyName(e.target.value)}
                     className="flex-1 px-3 py-1.5 rounded border border-outline-variant bg-surface-container text-xs"
                   />
+                  <div className="flex items-center gap-1 shrink-0">
+                    <input
+                      type="number"
+                      step={0.1}
+                      min={0}
+                      max={100}
+                      placeholder="PU %"
+                      value={newRwyPu}
+                      onChange={e => setNewRwyPu(e.target.value)}
+                      className="w-16 px-2 py-1.5 font-data-mono text-xs rounded border border-outline-variant bg-surface-container text-right"
+                    />
+                    <span className="text-xs text-on-surface-variant font-data-mono">%</span>
+                  </div>
                   <button
                     onClick={handleAddRunway}
-                    className="px-3 py-1.5 bg-primary text-on-primary rounded text-xs font-label-caps font-bold cursor-pointer"
+                    className="px-3 py-1.5 bg-primary text-on-primary rounded text-xs font-label-caps font-bold cursor-pointer shrink-0"
                   >
                     + ADICIONAR
                   </button>
