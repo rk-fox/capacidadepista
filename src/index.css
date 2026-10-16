@@ -121,3 +121,91 @@
     animation: pulse-red 1.5s cubic-bezier(0.4, 0, 0.6, 1) infinite;
   }
 }
+
+/* ==========================================================================
+   ESTILOS DE IMPRESSÃO / EXPORTAÇÃO PDF (PARECER TÉCNICO OFICIAL CGNA)
+   ========================================================================== */
+@media print {
+  /* Quando o parecer técnico estiver aberto, ocultar todo o restante da aplicação (#root) */
+  body.parecer-modal-active #root,
+  body.parecer-modal-active > *:not(#parecer-modal-portal) {
+    display: none !important;
+    visibility: hidden !important;
+  }
+
+  /* Resetar o body para impressão limpa A4 */
+  html, body {
+    background: #ffffff !important;
+    color: #000000 !important;
+    overflow: visible !important;
+    height: auto !important;
+    width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    font-size: 11pt !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
+  }
+
+  /* Portal do Parecer Técnico */
+  #parecer-modal-portal {
+    position: static !important;
+    display: block !important;
+    width: 100% !important;
+    min-height: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+    z-index: auto !important;
+  }
+
+  /* Card do modal */
+  #parecer-modal-card {
+    border: none !important;
+    box-shadow: none !important;
+    border-radius: 0 !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    max-height: none !important;
+    overflow: visible !important;
+  }
+
+  /* Elementos a ocultar na impressão */
+  .print\:hidden,
+  [data-print-hidden="true"],
+  button {
+    display: none !important;
+  }
+
+  /* Documento oficial A4 */
+  #parecer-documento-oficial {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+    overflow: visible !important;
+  }
+
+  /* Tabelas oficiais sem corte inadequado */
+  table, tr, td, th {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  .avoid-page-break {
+    page-break-inside: avoid !important;
+    break-inside: avoid !important;
+  }
+
+  @page {
+    size: A4 portrait;
+    margin: 12mm 15mm 15mm 15mm;
+  }
+}

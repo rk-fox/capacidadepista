@@ -493,7 +493,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
   const activeMobileOp = operationMode === 'BOTH' ? mobileOpMode : operationMode;
 
   return (
-    <div className="flex flex-col h-screen w-full bg-surface text-on-surface overflow-hidden selection:bg-primary selection:text-on-primary">
+    <div className="flex flex-col h-screen w-full bg-surface text-on-surface overflow-hidden selection:bg-primary selection:text-on-primary print:hidden">
       {/* Header */}
       <header className="h-12 bg-surface-container-highest border-b border-outline-variant flex justify-between items-center px-3 sm:px-4 shrink-0 z-50 relative">
         {/* Left Section */}

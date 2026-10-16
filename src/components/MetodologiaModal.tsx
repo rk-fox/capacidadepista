@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import {
   X,
   RotateCcw,
@@ -511,7 +512,7 @@ export function MetodologiaModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 md:p-4">
+    <div className="fixed inset-0 z-50 bg-black/85 backdrop-blur-md flex items-center justify-center p-2 md:p-4 print:hidden">
       {/* Input de arquivo invisível para importação */}
       <input
         type="file"
@@ -2040,8 +2041,8 @@ export function MetodologiaModal({
         </div>
       )}
 
-      {/* MODAL DO RELATÓRIO EXECUTIVO OFICIAL (PARECER TÉCNICO) */}
-      {showParecerModal && (
+      {/* MODAL DO RELATÓRIO EXECUTIVO OFICIAL (PARECER TÉCNICO) RENDERIZADO VIA PORTAL */}
+      {showParecerModal && typeof document !== 'undefined' && createPortal(
         <ParecerTecnicoModal
           onClose={() => setShowParecerModal(false)}
           icao={icao}
@@ -2050,7 +2051,8 @@ export function MetodologiaModal({
           mix={effectiveMix}
           runwaysCalculations={runwaysCalculations}
           systemResult={systemResult}
-        />
+        />,
+        document.body
       )}
     </div>
   );

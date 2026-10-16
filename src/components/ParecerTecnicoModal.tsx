@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useState, useEffect } from 'react';
 import {
   X,
   Printer,
@@ -91,8 +91,24 @@ export function ParecerTecnicoModal({
   const [isEditing, setIsEditing] = useState(false);
   const [formatoTabelaPares, setFormatoTabelaPares] = useState<'horizontal' | 'vertical'>('horizontal');
 
+  // Adiciona classe de isolamento no body para que apenas o Parecer Oficial seja impresso
+  useEffect(() => {
+    document.body.classList.add('parecer-modal-active');
+    const handleBeforePrint = () => {
+      setIsEditing(false);
+    };
+    window.addEventListener('beforeprint', handleBeforePrint);
+    return () => {
+      document.body.classList.remove('parecer-modal-active');
+      window.removeEventListener('beforeprint', handleBeforePrint);
+    };
+  }, []);
+
   const handlePrint = () => {
-    window.print();
+    setIsEditing(false);
+    setTimeout(() => {
+      window.print();
+    }, 150);
   };
 
   // Upload de imagem para uma seção customizada (converte para Base64 Data URL)
@@ -145,9 +161,15 @@ export function ParecerTecnicoModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-2 md:p-4 overflow-y-auto print:p-0 print:bg-white print:static">
+    <div
+      id="parecer-modal-portal"
+      className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-2 md:p-4 overflow-y-auto print:p-0 print:bg-white print:static print:overflow-visible print:z-auto"
+    >
       {/* Container Principal */}
-      <div className="bg-surface text-on-surface border border-outline-variant shadow-2xl rounded-2xl w-full max-w-5xl my-auto flex flex-col max-h-[96vh] print:max-h-none print:border-none print:shadow-none print:w-full print:rounded-none">
+      <div
+        id="parecer-modal-card"
+        className="bg-surface text-on-surface border border-outline-variant shadow-2xl rounded-2xl w-full max-w-5xl my-auto flex flex-col max-h-[96vh] print:max-h-none print:border-none print:shadow-none print:w-full print:rounded-none print:bg-white print:m-0 print:p-0"
+      >
         
         {/* Barra Superior de Ações (Oculta na Impressão) */}
         <div className="px-6 py-3.5 bg-surface-container border-b border-outline-variant flex items-center justify-between shrink-0 print:hidden">
@@ -199,8 +221,11 @@ export function ParecerTecnicoModal({
         </div>
 
         {/* ÁREA DO DOCUMENTO FORMATADA EM PADRÃO OFICIAL A4 (DECEA / CGNA) */}
-        <div className="flex-1 overflow-y-auto p-6 md:p-12 font-serif text-slate-900 bg-white print:p-0 print:overflow-visible">
-          <div className="max-w-3xl mx-auto space-y-6 text-[13px] leading-relaxed">
+        <div className="flex-1 overflow-y-auto p-6 md:p-12 font-serif text-slate-900 bg-white print:p-0 print:overflow-visible print:w-full">
+          <div
+            id="parecer-documento-oficial"
+            className="max-w-3xl mx-auto space-y-6 text-[13px] leading-relaxed print:max-w-none print:w-full print:m-0 print:p-0"
+          >
             
             {/* CABEÇALHO OFICIAL DO PARECER */}
             <div className="border border-slate-900 text-xs">
@@ -897,7 +922,7 @@ export function ParecerTecnicoModal({
                 {formatoTabelaPares === 'horizontal' ? (
                   /* TABELA HORIZONTAL - EXATAMENTE COMO NO PRINT DO USUÁRIO */
                   <div className="border border-slate-900 my-2 overflow-x-auto print:overflow-visible">
-                    <table className="w-full border-collapse text-center table-fixed text-[9px] font-mono">
+                    <table className="w-full border-collapse text-center table-fixed text-[9px] print:text-[8px] font-mono">
                       <tbody>
                         <tr className="bg-slate-100 border-b border-slate-900 font-bold">
                           {systemResult.paresOrdenados.map((p, idx) => (
