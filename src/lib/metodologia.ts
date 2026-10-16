@@ -377,6 +377,35 @@ export const SAMPLE_COLETAS_SBSP: ColetaRow[] = [
   { id: 'c20', matricula: 'PPFRI', tipo: 'C25A', esteira: 'L', runway: '17R', ingressoSec: 59, corridaSec: 25, topdSec: 84, twy: 'O', data: '30/06/2022' }
 ];
 
+export interface RunwayOverrides {
+  sij?: number[][];
+  tijArr?: number[][];
+  tijDep?: number[][];
+  pij?: number[][];
+  fatorK?: Partial<Record<WakeCategory, number>>;
+  sijb?: number[][];
+  velMediaPonderadaKt?: number;
+  sbNm?: number;
+  sbMin?: number;
+  bMin?: number;
+  alphaSec?: number;
+  alphaMin?: number;
+  betaSec?: number;
+  betaMin?: number;
+  capArrHora?: number;
+  capDepHora?: number;
+  capMistaPousos?: number;
+}
+
+export interface SystemOverrides {
+  alfabetaGlobalMin?: number;
+  bufferGlobalMin?: number;
+  capBalanceadaArr?: number;
+  capBalanceadaDep?: number;
+  cspBalanceada?: number;
+  csp80Percent?: number;
+}
+
 /**
  * Executa todos os cálculos metodológicos da pista conforme MCA 100-26 (Anexo III)
  * e alinhado rigorosamente à planilha CAPACIDADE DE PISTA - SBJR.xlsx:
@@ -386,28 +415,39 @@ export const SAMPLE_COLETAS_SBSP: ColetaRow[] = [
  * 4. Sb = sum(pij * sijb)
  * 5. Sb(Min) = (Sb / Vm) * 60
  * 6. buffer b(Min) = Sb(Min) - alpha(Min)
+ * Permite sobrescrita individual de qualquer etapa com recálculo em cascata.
  */
 export function calculateRunway(
   runway: RunwayParam,
   mix: WakeMix,
-  customSij?: number[][]
+  overrides?: RunwayOverrides
 ): RunwayCalculationResult {
   const mixArray = [mix.super, mix.h, mix.m, mix.l];
-  const sij = customSij || DEFAULT_SIJ;
   const wakeKeys: WakeCategory[] = ['SUPER', 'H', 'M', 'L'];
 
-  // 1. Matriz Pij = pi * pj
+  // 1. Matriz Sij (Separação Mínima Radar ICA 100-37 / MCA 100-26)
+  const sij: number[][] = [];
+  for (let i = 0; i < 4; i++) {
+    sij[i] = [];
+    for (let j = 0; j < 4; j++) {
+      sij[i][j] = overrides?.sij?.[i]?.[j] !== undefined
+        ? overrides.sij[i][j]
+        : DEFAULT_SIJ[i][j];
+    }
+  }
+
+  // 2. Matriz Pij = pi * pj (Probabilidade de ocorrência)
   const pij: number[][] = [];
   for (let i = 0; i < 4; i++) {
     pij[i] = [];
     for (let j = 0; j < 4; j++) {
-      pij[i][j] = mixArray[i] * mixArray[j];
+      pij[i][j] = overrides?.pij?.[i]?.[j] !== undefined
+        ? overrides.pij[i][j]
+        : mixArray[i] * mixArray[j];
     }
   }
 
-  // 2. Matriz Tij de Aproximação (sem buffers arbitrários)
-  // Caso 1: Vi > Vj => tij = max[ ((C + Sij)/Vj - C/Vi)*3600, Oi ]
-  // Caso 2: Vi <= Vj => tij = max[ (Sij/Vj)*3600, Oi ]
+  // 3. Matriz Tij de Aproximação
   const tijArr: number[][] = [];
   for (let i = 0; i < 4; i++) {
     tijArr[i] = [];
@@ -415,6 +455,10 @@ export function calculateRunway(
     const oi = runway.topp[wakeKeys[i]];
 
     for (let j = 0; j < 4; j++) {
+      if (overrides?.tijArr?.[i]?.[j] !== undefined) {
+        tijArr[i][j] = overrides.tijArr[i][j];
+        continue;
+      }
       const vj = runway.speedsArr[wakeKeys[j]];
       const s = sij[i][j];
 
@@ -434,78 +478,113 @@ export function calculateRunway(
     }
   }
 
-  // 3. Matriz Tij de Decolagem (considerando TOPD)
+  // 4. Matriz Tij de Decolagem (considerando TOPD)
   const tijDep: number[][] = [];
   for (let i = 0; i < 4; i++) {
     tijDep[i] = [];
     const topd = runway.topd[wakeKeys[i]];
 
     for (let j = 0; j < 4; j++) {
+      if (overrides?.tijDep?.[i]?.[j] !== undefined) {
+        tijDep[i][j] = overrides.tijDep[i][j];
+        continue;
+      }
       const base = DEFAULT_TIJ_DEP[i][j];
       tijDep[i][j] = Math.max(base, topd);
     }
   }
 
-  // 4. Somatório alpha e beta
-  let alphaSec = 0;
-  let betaSec = 0;
-
+  // 5. Somatório alpha e beta
+  let calcAlphaSec = 0;
+  let calcBetaSec = 0;
   for (let i = 0; i < 4; i++) {
     for (let j = 0; j < 4; j++) {
-      alphaSec += pij[i][j] * tijArr[i][j];
-      betaSec += pij[i][j] * tijDep[i][j];
+      calcAlphaSec += pij[i][j] * tijArr[i][j];
+      calcBetaSec += pij[i][j] * tijDep[i][j];
     }
   }
 
+  const alphaSec = overrides?.alphaSec !== undefined
+    ? overrides.alphaSec
+    : overrides?.alphaMin !== undefined
+    ? overrides.alphaMin * 60
+    : calcAlphaSec;
   const alphaMin = alphaSec / 60;
+
+  const betaSec = overrides?.betaSec !== undefined
+    ? overrides.betaSec
+    : overrides?.betaMin !== undefined
+    ? overrides.betaMin * 60
+    : calcBetaSec;
   const betaMin = betaSec / 60;
 
-  const capArrHora = alphaSec > 0 ? Math.floor(3600 / alphaSec) : 0;
-  const capDepHora = betaSec > 0 ? Math.floor(3600 / betaSec) : 0;
+  const capArrHora = overrides?.capArrHora !== undefined
+    ? overrides.capArrHora
+    : alphaSec > 0 ? Math.floor(3600 / alphaSec) : 0;
+  const capDepHora = overrides?.capDepHora !== undefined
+    ? overrides.capDepHora
+    : betaSec > 0 ? Math.floor(3600 / betaSec) : 0;
 
-  // 5. Fator K (calculado conforme a planilha: MAX(TOPD, TOPP) * Va / 3600 em NM)
+  // 6. Fator K (calculado conforme a planilha: MAX(TOPD, TOPP) * Va / 3600 em NM)
   const fatorK: Record<WakeCategory, number> = {
-    SUPER: (Math.max(runway.topd.SUPER, runway.topp.SUPER) * runway.speedsArr.SUPER) / 3600,
-    H: (Math.max(runway.topd.H, runway.topp.H) * runway.speedsArr.H) / 3600,
-    M: (Math.max(runway.topd.M, runway.topp.M) * runway.speedsArr.M) / 3600,
-    L: (Math.max(runway.topd.L, runway.topp.L) * runway.speedsArr.L) / 3600
+    SUPER: overrides?.fatorK?.SUPER !== undefined
+      ? overrides.fatorK.SUPER
+      : (Math.max(runway.topd.SUPER, runway.topp.SUPER) * runway.speedsArr.SUPER) / 3600,
+    H: overrides?.fatorK?.H !== undefined
+      ? overrides.fatorK.H
+      : (Math.max(runway.topd.H, runway.topp.H) * runway.speedsArr.H) / 3600,
+    M: overrides?.fatorK?.M !== undefined
+      ? overrides.fatorK.M
+      : (Math.max(runway.topd.M, runway.topp.M) * runway.speedsArr.M) / 3600,
+    L: overrides?.fatorK?.L !== undefined
+      ? overrides.fatorK.L
+      : (Math.max(runway.topd.L, runway.topp.L) * runway.speedsArr.L) / 3600
   };
 
-  // Matriz Sijb para 2A1D: adiciona o Fator K do líder i
+  // 7. Matriz Sijb para 2A1D: adiciona o Fator K do líder i
   const sijb: number[][] = [];
   for (let i = 0; i < 4; i++) {
     sijb[i] = [];
     const kVal = fatorK[wakeKeys[i]];
     for (let j = 0; j < 4; j++) {
-      sijb[i][j] = sij[i][j] + kVal;
+      sijb[i][j] = overrides?.sijb?.[i]?.[j] !== undefined
+        ? overrides.sijb[i][j]
+        : sij[i][j] + kVal;
     }
   }
 
-  // Velocidade média ponderada na aproximação: Vm = sum(pi * Vi)
-  let velMediaPonderadaKt = 0;
+  // 8. Velocidade média ponderada na aproximação: Vm = sum(pi * Vi)
+  let calcVm = 0;
   for (let i = 0; i < 4; i++) {
-    velMediaPonderadaKt += mixArray[i] * runway.speedsArr[wakeKeys[i]];
+    calcVm += mixArray[i] * runway.speedsArr[wakeKeys[i]];
   }
+  const velMediaPonderadaKt = overrides?.velMediaPonderadaKt !== undefined
+    ? overrides.velMediaPonderadaKt
+    : calcVm;
 
-  // Sb = sum(pij * sijb) em NM
-  let sbNm = 0;
+  // 9. Sb = sum(pij * sijb) em NM
+  let calcSbNm = 0;
   for (let i = 0; i < 4; i++) {
     for (let j = 0; j < 4; j++) {
-      sbNm += pij[i][j] * sijb[i][j];
+      calcSbNm += pij[i][j] * sijb[i][j];
     }
   }
+  const sbNm = overrides?.sbNm !== undefined ? overrides.sbNm : calcSbNm;
 
-  // Sb em minutos: (Sb / Vm) * 60
-  const sbMin = velMediaPonderadaKt > 0 ? (sbNm / velMediaPonderadaKt) * 60 : 0;
+  // 10. Sb em minutos: (Sb / Vm) * 60
+  const calcSbMin = velMediaPonderadaKt > 0 ? (sbNm / velMediaPonderadaKt) * 60 : 0;
+  const sbMin = overrides?.sbMin !== undefined ? overrides.sbMin : calcSbMin;
   const sbSec = sbMin * 60;
 
-  // Buffer b em minutos: Sb(Min) - max(alpha, beta) ou Sb(Min) - alpha
+  // 11. Buffer b em minutos: Sb(Min) - max(alpha, beta) ou Sb(Min) - alpha
   const baseAlphaMin = Math.max(alphaMin, betaMin);
-  const bMin = Math.max(0, sbMin - baseAlphaMin);
+  const calcBMin = Math.max(0, sbMin - baseAlphaMin);
+  const bMin = overrides?.bMin !== undefined ? overrides.bMin : calcBMin;
   const bSec = bMin * 60;
 
-  // Capacidade mista de pousos (A = 60 / (alpha + b))
-  const capMistaPousos = (alphaMin + bMin) > 0 ? Math.floor(60 / (alphaMin + bMin)) : 0;
+  // 12. Capacidade mista de pousos (A = 60 / (alpha + b))
+  const calcCapMista = (alphaMin + bMin) > 0 ? Math.floor(60 / (alphaMin + bMin)) : 0;
+  const capMistaPousos = overrides?.capMistaPousos !== undefined ? overrides.capMistaPousos : calcCapMista;
 
   return {
     runwayId: runway.id,
@@ -543,36 +622,54 @@ export function calculateRunway(
  * D_balanceado = round((60 - A * buffer) / alfabeta)
  * CSP = A + D
  * CSP_80 = CSP * 0.8
+ * Suporta sobrescrita manual de alfabeta, buffer, A, D, CSP e CSP_80 com recálculo dos pares.
  */
 export function calculateSystemPistas(
-  runwaysResults: RunwayCalculationResult[]
+  runwaysResults: RunwayCalculationResult[],
+  overrides?: SystemOverrides
 ): SystemPistasResult {
   const totalPu = runwaysResults.reduce((acc, r) => acc + r.pu, 0) || 1;
 
-  let alfabetaGlobalMin = 0;
-  let bufferGlobalMin = 0;
+  let calcAlfaBeta = 0;
+  let calcBuffer = 0;
 
   for (const r of runwaysResults) {
     const weight = r.pu / totalPu;
     const rwyAlfaBeta = Math.max(r.alphaMin, r.betaMin);
-    alfabetaGlobalMin += rwyAlfaBeta * weight;
-    bufferGlobalMin += r.bMin * weight;
+    calcAlfaBeta += rwyAlfaBeta * weight;
+    calcBuffer += r.bMin * weight;
   }
+
+  const alfabetaGlobalMin = overrides?.alfabetaGlobalMin !== undefined
+    ? overrides.alfabetaGlobalMin
+    : calcAlfaBeta;
+  const bufferGlobalMin = overrides?.bufferGlobalMin !== undefined
+    ? overrides.bufferGlobalMin
+    : calcBuffer;
 
   const alfabetaGlobalSec = alfabetaGlobalMin * 60;
   const bufferGlobalSec = bufferGlobalMin * 60;
 
   // Pousos balanceados
   const sumAlphaBuffer = alfabetaGlobalMin + bufferGlobalMin;
-  const rawA = sumAlphaBuffer > 0 ? 60 / sumAlphaBuffer : 0;
-  const capBalanceadaArr = Math.round(rawA);
+  const calcA = sumAlphaBuffer > 0 ? Math.round(60 / sumAlphaBuffer) : 0;
+  const capBalanceadaArr = overrides?.capBalanceadaArr !== undefined
+    ? overrides.capBalanceadaArr
+    : calcA;
 
   // Decolagens balanceadas
-  const rawD = alfabetaGlobalMin > 0 ? (60 - (capBalanceadaArr * bufferGlobalMin)) / alfabetaGlobalMin : 0;
-  const capBalanceadaDep = Math.round(rawD);
+  const calcD = alfabetaGlobalMin > 0 ? Math.round((60 - (capBalanceadaArr * bufferGlobalMin)) / alfabetaGlobalMin) : 0;
+  const capBalanceadaDep = overrides?.capBalanceadaDep !== undefined
+    ? overrides.capBalanceadaDep
+    : calcD;
 
-  const cspBalanceada = capBalanceadaArr + capBalanceadaDep;
-  const csp80Percent = cspBalanceada * 0.8;
+  const cspBalanceada = overrides?.cspBalanceada !== undefined
+    ? overrides.cspBalanceada
+    : capBalanceadaArr + capBalanceadaDep;
+
+  const csp80Percent = overrides?.csp80Percent !== undefined
+    ? overrides.csp80Percent
+    : cspBalanceada * 0.8;
 
   // Pares ordenados da capacidade dinâmica (A, D):
   // Se A >= D: D = (60 - A * alfabeta) / buffer
@@ -592,7 +689,7 @@ export function calculateSystemPistas(
       }
     }
 
-    const isBalanced = Math.abs(a - capBalanceadaArr) <= 1 && Math.abs(d - capBalanceadaDep) <= 1;
+    const isBalanced = a === capBalanceadaArr && d === capBalanceadaDep;
     pares.push({
       a,
       d,

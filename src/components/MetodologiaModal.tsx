@@ -1,4 +1,4 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { createPortal } from 'react-dom';
 import {
   X,
@@ -29,7 +29,8 @@ import {
   Settings,
   Plus,
   Trash2,
-  Printer
+  Printer,
+  Sparkles
 } from 'lucide-react';
 import { Flight } from '../types';
 import {
@@ -39,6 +40,7 @@ import {
   ColetaRow,
   WAKE_ORDER,
   PRESET_SBJR,
+  DEFAULT_SIJ,
   DEFAULT_TIJ_DEP,
   PRESET_SBSP,
   PRESET_SBBR,
@@ -46,7 +48,9 @@ import {
   calculateRunway,
   calculateSystemPistas,
   calculateObrasReduction,
-  ObrasReductionConfig
+  ObrasReductionConfig,
+  RunwayOverrides,
+  SystemOverrides
 } from '../lib/metodologia';
 import {
   exportMetodologiaToXlsx,
@@ -125,6 +129,11 @@ export function MetodologiaModal({
   const [filterOpType, setFilterOpType] = useState<'ALL' | 'ARR' | 'DEP'>('ALL');
   const [searchFilter, setSearchFilter] = useState('');
 
+  // Voos desmarcados (ignorados do cálculo)
+  const [ignoredColetaIds, setIgnoredColetaIds] = useState<Record<string, boolean>>({});
+  // Overrides manuais de tempos de voos individuais
+  const [coletaTimeOverrides, setColetaTimeOverrides] = useState<Record<string, { toppSec?: number; omThrSec?: number; topdSec?: number }>>({});
+
   // Overrides manuais das variáveis: key -> valor manual (number)
   const [manualOverrides, setManualOverrides] = useState<Record<string, number>>({});
 
@@ -156,9 +165,13 @@ export function MetodologiaModal({
 
   const resetAllOverrides = () => {
     setManualOverrides({});
+    setColetaTimeOverrides({});
+    setIgnoredColetaIds({});
   };
 
-  const manualCount = Object.keys(manualOverrides).length;
+  const manualCount = Object.keys(manualOverrides).length +
+    Object.keys(coletaTimeOverrides).length +
+    Object.values(ignoredColetaIds).filter(Boolean).length;
 
   // Lista única de taxiways presentes nas coletas
   const availableTwys = useMemo(() => {
@@ -169,34 +182,46 @@ export function MetodologiaModal({
     return Array.from(set).sort();
   }, [coletas]);
 
-  // Aplicação dos Filtros de Estudo Operacional nas Coletas
+  // Aplicação dos Filtros de Estudo Operacional e Voos Ignorados nas Coletas
   const filteredColetas = useMemo(() => {
-    return coletas.filter(c => {
-      // Filtro de Pista (Fechamento de Pista)
-      if (filterActiveRwys[c.runway] === false) return false;
+    return coletas
+      .filter(c => !ignoredColetaIds[c.id])
+      .filter(c => {
+        // Filtro de Pista (Fechamento de Pista)
+        if (filterActiveRwys[c.runway] === false) return false;
 
-      // Filtro de Taxiway (Fechamento de TWY)
-      if (c.twy && filterActiveTwys[c.twy] === false) return false;
+        // Filtro de Taxiway (Fechamento de TWY)
+        if (c.twy && filterActiveTwys[c.twy] === false) return false;
 
-      // Filtro de Esteira (Proibição de Esteira)
-      if (!filterActiveWakes[c.esteira]) return false;
+        // Filtro de Esteira (Proibição de Esteira)
+        if (!filterActiveWakes[c.esteira]) return false;
 
-      // Filtro de Operação
-      if (filterOpType === 'ARR' && c.toppSec === undefined && c.omThrSec === undefined) return false;
-      if (filterOpType === 'DEP' && c.topdSec === undefined && c.ingressoSec === undefined) return false;
+        // Filtro de Operação com tempos efetivos
+        const effTopp = coletaTimeOverrides[c.id]?.toppSec ?? c.toppSec;
+        const effOmThr = coletaTimeOverrides[c.id]?.omThrSec ?? c.omThrSec;
+        const effTopd = coletaTimeOverrides[c.id]?.topdSec ?? c.topdSec;
 
-      // Busca textual
-      if (searchFilter.trim()) {
-        const q = searchFilter.toLowerCase();
-        const m = c.matricula.toLowerCase().includes(q) ||
-                  c.tipo.toLowerCase().includes(q) ||
-                  (c.observacao || '').toLowerCase().includes(q);
-        if (!m) return false;
-      }
+        if (filterOpType === 'ARR' && effTopp === undefined && effOmThr === undefined) return false;
+        if (filterOpType === 'DEP' && effTopd === undefined && c.ingressoSec === undefined) return false;
 
-      return true;
-    });
-  }, [coletas, filterActiveRwys, filterActiveTwys, filterActiveWakes, filterOpType, searchFilter]);
+        // Busca textual
+        if (searchFilter.trim()) {
+          const q = searchFilter.toLowerCase();
+          const m = c.matricula.toLowerCase().includes(q) ||
+                    c.tipo.toLowerCase().includes(q) ||
+                    (c.observacao || '').toLowerCase().includes(q);
+          if (!m) return false;
+        }
+
+        return true;
+      })
+      .map(c => {
+        if (coletaTimeOverrides[c.id]) {
+          return { ...c, ...coletaTimeOverrides[c.id] };
+        }
+        return c;
+      });
+  }, [coletas, ignoredColetaIds, coletaTimeOverrides, filterActiveRwys, filterActiveTwys, filterActiveWakes, filterOpType, searchFilter]);
 
   // Quantidade de filtros operacionais ativos que restringem a amostra
   const hasOperationalRestrictions = useMemo(() => {
@@ -295,20 +320,175 @@ export function MetodologiaModal({
     topd: { SUPER: 0, H: 0, M: 74.03, L: 48.39 }
   };
 
-  // 3. EXECUTA OS CÁLCULOS POR PISTA (MCA 100-26 ANEXO III)
+  // Cálculos base automáticos (sem overrides) para referência e restauração
+  const baseRunwaysCalculations = useMemo(() => {
+    return studyRunways.map(rwy => calculateRunway(rwy, autoMix));
+  }, [studyRunways, autoMix]);
+
+  const baseActiveRwyCalc = useMemo(() => {
+    return baseRunwaysCalculations.find(c => c.runwayId === selectedRwyId) || baseRunwaysCalculations[0];
+  }, [baseRunwaysCalculations, selectedRwyId]);
+
+  const baseSystemResult = useMemo(() => {
+    return calculateSystemPistas(baseRunwaysCalculations);
+  }, [baseRunwaysCalculations]);
+
+  // 3. EXECUTA OS CÁLCULOS POR PISTA (MCA 100-26 ANEXO III) COM OVERRIDES EM CASCATA
   const runwaysCalculations = useMemo(() => {
-    return effectiveRunways.map(rwy => calculateRunway(rwy, effectiveMix));
-  }, [effectiveRunways, effectiveMix]);
+    return effectiveRunways.map(rwy => {
+      const rwyOverrides: RunwayOverrides = {};
+
+      if (`vm_${rwy.id}` in manualOverrides) {
+        rwyOverrides.velMediaPonderadaKt = manualOverrides[`vm_${rwy.id}`];
+      }
+
+      // Fator K por categoria
+      const fatorKOverride: Partial<Record<WakeCategory, number>> = {};
+      let hasK = false;
+      WAKE_ORDER.forEach(w => {
+        if (`fatorK_${rwy.id}_${w}` in manualOverrides) {
+          fatorKOverride[w] = manualOverrides[`fatorK_${rwy.id}_${w}`];
+          hasK = true;
+        }
+      });
+      if (hasK) rwyOverrides.fatorK = fatorKOverride;
+
+      // Matriz Sij
+      const sijMatrix: number[][] = [];
+      let hasSij = false;
+      for (let i = 0; i < 4; i++) {
+        sijMatrix[i] = [];
+        for (let j = 0; j < 4; j++) {
+          const key = `sij_${rwy.id}_${i}_${j}`;
+          if (key in manualOverrides) {
+            sijMatrix[i][j] = manualOverrides[key];
+            hasSij = true;
+          }
+        }
+      }
+      if (hasSij) rwyOverrides.sij = sijMatrix;
+
+      // Matriz Pij
+      const pijMatrix: number[][] = [];
+      let hasPij = false;
+      for (let i = 0; i < 4; i++) {
+        pijMatrix[i] = [];
+        for (let j = 0; j < 4; j++) {
+          const key = `pij_${rwy.id}_${i}_${j}`;
+          if (key in manualOverrides) {
+            pijMatrix[i][j] = manualOverrides[key];
+            hasPij = true;
+          }
+        }
+      }
+      if (hasPij) rwyOverrides.pij = pijMatrix;
+
+      // Matriz Tij Arr
+      const tijArrMatrix: number[][] = [];
+      let hasTijArr = false;
+      for (let i = 0; i < 4; i++) {
+        tijArrMatrix[i] = [];
+        for (let j = 0; j < 4; j++) {
+          const key = `tijArr_${rwy.id}_${i}_${j}`;
+          if (key in manualOverrides) {
+            tijArrMatrix[i][j] = manualOverrides[key];
+            hasTijArr = true;
+          }
+        }
+      }
+      if (hasTijArr) rwyOverrides.tijArr = tijArrMatrix;
+
+      // Matriz Tij Dep
+      const tijDepMatrix: number[][] = [];
+      let hasTijDep = false;
+      for (let i = 0; i < 4; i++) {
+        tijDepMatrix[i] = [];
+        for (let j = 0; j < 4; j++) {
+          const key = `tijDep_${rwy.id}_${i}_${j}`;
+          if (key in manualOverrides) {
+            tijDepMatrix[i][j] = manualOverrides[key];
+            hasTijDep = true;
+          }
+        }
+      }
+      if (hasTijDep) rwyOverrides.tijDep = tijDepMatrix;
+
+      // Matriz Sijb
+      const sijbMatrix: number[][] = [];
+      let hasSijb = false;
+      for (let i = 0; i < 4; i++) {
+        sijbMatrix[i] = [];
+        for (let j = 0; j < 4; j++) {
+          const key = `sijb_${rwy.id}_${i}_${j}`;
+          if (key in manualOverrides) {
+            sijbMatrix[i][j] = manualOverrides[key];
+            hasSijb = true;
+          }
+        }
+      }
+      if (hasSijb) rwyOverrides.sijb = sijbMatrix;
+
+      // Alpha, Beta
+      if (`alphaMin_${rwy.id}` in manualOverrides) {
+        rwyOverrides.alphaMin = manualOverrides[`alphaMin_${rwy.id}`];
+      }
+      if (`betaMin_${rwy.id}` in manualOverrides) {
+        rwyOverrides.betaMin = manualOverrides[`betaMin_${rwy.id}`];
+      }
+      if (`capArrHora_${rwy.id}` in manualOverrides) {
+        rwyOverrides.capArrHora = manualOverrides[`capArrHora_${rwy.id}`];
+      }
+      if (`capDepHora_${rwy.id}` in manualOverrides) {
+        rwyOverrides.capDepHora = manualOverrides[`capDepHora_${rwy.id}`];
+      }
+
+      // Sb(NM), Sb(Min), Buffer b, Cap Mista
+      if (`sbNm_${rwy.id}` in manualOverrides) {
+        rwyOverrides.sbNm = manualOverrides[`sbNm_${rwy.id}`];
+      }
+      if (`sbMin_${rwy.id}` in manualOverrides) {
+        rwyOverrides.sbMin = manualOverrides[`sbMin_${rwy.id}`];
+      }
+      if (`bMin_${rwy.id}` in manualOverrides) {
+        rwyOverrides.bMin = manualOverrides[`bMin_${rwy.id}`];
+      }
+      if (`capMista_${rwy.id}` in manualOverrides) {
+        rwyOverrides.capMistaPousos = manualOverrides[`capMista_${rwy.id}`];
+      }
+
+      return calculateRunway(rwy, effectiveMix, rwyOverrides);
+    });
+  }, [effectiveRunways, effectiveMix, manualOverrides]);
 
   // Resultado da pista selecionada
   const activeRwyCalc = useMemo(() => {
     return runwaysCalculations.find(c => c.runwayId === selectedRwyId) || runwaysCalculations[0] || calculateRunway(currentRwyParam, effectiveMix);
   }, [runwaysCalculations, selectedRwyId, currentRwyParam, effectiveMix]);
 
-  // 4. EXECUTA OS CÁLCULOS DO SISTEMA GLOBAL & PARES ORDENADOS
+  // 4. EXECUTA OS CÁLCULOS DO SISTEMA GLOBAL & PARES ORDENADOS COM OVERRIDES
   const systemResult = useMemo(() => {
-    return calculateSystemPistas(runwaysCalculations);
-  }, [runwaysCalculations]);
+    const sysOverrides: SystemOverrides = {};
+    if ('alfabetaGlobalMin' in manualOverrides) {
+      sysOverrides.alfabetaGlobalMin = manualOverrides['alfabetaGlobalMin'];
+    }
+    if ('bufferGlobalMin' in manualOverrides) {
+      sysOverrides.bufferGlobalMin = manualOverrides['bufferGlobalMin'];
+    }
+    if ('capBalanceadaArr' in manualOverrides) {
+      sysOverrides.capBalanceadaArr = manualOverrides['capBalanceadaArr'];
+    }
+    if ('capBalanceadaDep' in manualOverrides) {
+      sysOverrides.capBalanceadaDep = manualOverrides['capBalanceadaDep'];
+    }
+    if ('cspBalanceada' in manualOverrides) {
+      sysOverrides.cspBalanceada = manualOverrides['cspBalanceada'];
+    }
+    if ('csp80Percent' in manualOverrides) {
+      sysOverrides.csp80Percent = manualOverrides['csp80Percent'];
+    }
+
+    return calculateSystemPistas(runwaysCalculations, sysOverrides);
+  }, [runwaysCalculations, manualOverrides]);
 
   // 5. CÁLCULO DE REDUÇÃO DEVIDO A OBRAS
   const obrasResult = useMemo(() => {
@@ -681,6 +861,30 @@ export function MetodologiaModal({
           />
         </nav>
 
+        {/* BANNER DE INSTRUÇÕES DE EDIÇÃO INDIVIDUAL E RESET POR CLIQUE DIREITO */}
+        <div className="bg-amber-500/10 border-b border-amber-500/25 px-4 py-2 flex items-center justify-between text-xs font-data-mono text-amber-200 shrink-0">
+          <div className="flex items-center gap-2">
+            <span className="w-2 h-2 rounded-full bg-amber-400 animate-pulse shrink-0"></span>
+            <span>
+              <strong>Edição de Variáveis:</strong> Qualquer variável pode receber valor manual. Valores alterados ficam destacados em amarelo. <strong>Clique com o botão direito</strong> sobre qualquer valor alterado (ou no ícone ↺) para restaurar o cálculo automático.
+            </span>
+          </div>
+          {manualCount > 0 && (
+            <div className="flex items-center gap-2 shrink-0 ml-3">
+              <span className="text-[11px] font-bold text-amber-300 bg-amber-500/20 px-2 py-0.5 rounded border border-amber-500/40">
+                {manualCount} {manualCount === 1 ? 'alteração ativa' : 'alterações ativas'}
+              </span>
+              <button
+                onClick={resetAllOverrides}
+                className="px-2 py-0.5 bg-amber-500/20 hover:bg-amber-500/40 border border-amber-500/50 rounded text-[11px] font-bold text-amber-100 flex items-center gap-1 cursor-pointer transition-colors"
+                title="Restaurar todas as variáveis alteradas para os valores automáticos originais"
+              >
+                <RotateCcw size={11} /> Reset Geral
+              </button>
+            </div>
+          )}
+        </div>
+
         {/* BODY CONTENT */}
         <div className="flex-1 overflow-y-auto p-4 md:p-6 bg-surface-container-lowest/50 text-on-surface space-y-6">
 
@@ -853,6 +1057,7 @@ export function MetodologiaModal({
                   <table className="w-full text-left border-collapse text-xs font-data-mono">
                     <thead className="sticky top-0 bg-surface-container-high z-10 border-b border-outline-variant font-label-caps text-[11px] text-on-surface-variant">
                       <tr>
+                        <th className="py-2.5 px-2 text-center" title="Marcar/Desmarcar voo para incluir no cálculo">CALC</th>
                         <th className="py-2.5 px-3">#</th>
                         <th className="py-2.5 px-3">MATRÍCULA</th>
                         <th className="py-2.5 px-3">TIPO</th>
@@ -868,44 +1073,161 @@ export function MetodologiaModal({
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-outline-variant/60">
-                      {filteredColetas.map((c, idx) => (
-                        <tr key={c.id} className="hover:bg-surface-container-high/30">
-                          <td className="py-2 px-3 text-on-surface-variant">{idx + 1}</td>
-                          <td className="py-2 px-3 font-bold text-primary">{c.matricula}</td>
-                          <td className="py-2 px-3 font-semibold">{c.tipo}</td>
-                          <td className="py-2 px-3">
-                            <span
-                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
-                                c.esteira === 'H'
-                                  ? 'bg-amber-500/20 text-amber-300'
-                                  : c.esteira === 'M'
-                                  ? 'bg-blue-500/20 text-blue-300'
-                                  : c.esteira === 'SUPER'
-                                  ? 'bg-purple-500/20 text-purple-300'
-                                  : 'bg-emerald-500/20 text-emerald-300'
-                              }`}
-                            >
-                              {c.esteira}
-                            </span>
-                          </td>
-                          <td className="py-2 px-3">{c.runway}</td>
-                          <td className="py-2 px-3 text-on-surface-variant">{c.twy || '-'}</td>
-                          <td className="py-2 px-3 text-right font-bold text-emerald-400 bg-emerald-500/5">
-                            {c.toppSec !== undefined ? `${c.toppSec}s` : '-'}
-                          </td>
-                          <td className="py-2 px-3 text-right font-bold text-blue-400 bg-blue-500/5">
-                            {c.omThrSec !== undefined ? `${c.omThrSec}s` : '-'}
-                          </td>
-                          <td className="py-2 px-3 text-right font-bold text-amber-400 bg-amber-500/5">
-                            {c.topdSec !== undefined ? `${c.topdSec}s` : '-'}
-                          </td>
-                          <td className="py-2 px-3 text-on-surface-variant">{c.regra || 'IFR'}</td>
-                          <td className="py-2 px-3 text-on-surface-variant truncate max-w-[200px]" title={c.observacao}>
-                            {c.observacao || '-'}
-                          </td>
-                          <td className="py-2 px-3 text-on-surface-variant">{c.data || '-'}</td>
-                        </tr>
-                      ))}
+                      {coletas.map((c, idx) => {
+                        const isIgnored = Boolean(ignoredColetaIds[c.id]);
+                        const origTopp = c.toppSec;
+                        const origOmThr = c.omThrSec;
+                        const origTopd = c.topdSec;
+
+                        const effTopp = coletaTimeOverrides[c.id]?.toppSec ?? origTopp;
+                        const effOmThr = coletaTimeOverrides[c.id]?.omThrSec ?? origOmThr;
+                        const effTopd = coletaTimeOverrides[c.id]?.topdSec ?? origTopd;
+
+                        return (
+                          <tr
+                            key={c.id}
+                            className={`hover:bg-surface-container-high/30 transition-opacity ${
+                              isIgnored ? 'opacity-35 bg-surface-container-lowest/80' : ''
+                            }`}
+                          >
+                            <td className="py-2 px-2 text-center">
+                              <input
+                                type="checkbox"
+                                checked={!isIgnored}
+                                onChange={() =>
+                                  setIgnoredColetaIds(prev => ({
+                                    ...prev,
+                                    [c.id]: !prev[c.id]
+                                  }))
+                                }
+                                className="cursor-pointer accent-emerald-500 w-3.5 h-3.5 rounded"
+                                title={
+                                  isIgnored
+                                    ? 'Voo desmarcado. Clique para incluir novamente no cálculo.'
+                                    : 'Voo ativo. Clique para desmarcar e ignorar do cálculo.'
+                                }
+                              />
+                            </td>
+                            <td className="py-2 px-3 text-on-surface-variant">{idx + 1}</td>
+                            <td className={`py-2 px-3 font-bold ${isIgnored ? 'line-through text-slate-500' : 'text-primary'}`}>
+                              {c.matricula}
+                            </td>
+                            <td className="py-2 px-3 font-semibold">{c.tipo}</td>
+                            <td className="py-2 px-3">
+                              <span
+                                className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                  c.esteira === 'H'
+                                    ? 'bg-amber-500/20 text-amber-300'
+                                    : c.esteira === 'M'
+                                    ? 'bg-blue-500/20 text-blue-300'
+                                    : c.esteira === 'SUPER'
+                                    ? 'bg-purple-500/20 text-purple-300'
+                                    : 'bg-emerald-500/20 text-emerald-300'
+                                }`}
+                              >
+                                {c.esteira}
+                              </span>
+                            </td>
+                            <td className="py-2 px-3">{c.runway}</td>
+                            <td className="py-2 px-3 text-on-surface-variant">{c.twy || '-'}</td>
+                            <td className="py-1 px-3 text-right bg-emerald-500/5">
+                              {effTopp !== undefined ? (
+                                <EditableVar
+                                  value={effTopp}
+                                  autoValue={origTopp ?? effTopp}
+                                  isManual={Boolean(coletaTimeOverrides[c.id]?.toppSec !== undefined)}
+                                  onChange={val =>
+                                    setColetaTimeOverrides(prev => ({
+                                      ...prev,
+                                      [c.id]: { ...prev[c.id], toppSec: val }
+                                    }))
+                                  }
+                                  onReset={() =>
+                                    setColetaTimeOverrides(prev => {
+                                      const next = { ...prev };
+                                      if (next[c.id]) {
+                                        delete next[c.id].toppSec;
+                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                      }
+                                      return next;
+                                    })
+                                  }
+                                  unit="s"
+                                  decimals={0}
+                                  step={1}
+                                />
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td className="py-1 px-3 text-right bg-blue-500/5">
+                              {effOmThr !== undefined ? (
+                                <EditableVar
+                                  value={effOmThr}
+                                  autoValue={origOmThr ?? effOmThr}
+                                  isManual={Boolean(coletaTimeOverrides[c.id]?.omThrSec !== undefined)}
+                                  onChange={val =>
+                                    setColetaTimeOverrides(prev => ({
+                                      ...prev,
+                                      [c.id]: { ...prev[c.id], omThrSec: val }
+                                    }))
+                                  }
+                                  onReset={() =>
+                                    setColetaTimeOverrides(prev => {
+                                      const next = { ...prev };
+                                      if (next[c.id]) {
+                                        delete next[c.id].omThrSec;
+                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                      }
+                                      return next;
+                                    })
+                                  }
+                                  unit="s"
+                                  decimals={0}
+                                  step={1}
+                                />
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td className="py-1 px-3 text-right bg-amber-500/5">
+                              {effTopd !== undefined ? (
+                                <EditableVar
+                                  value={effTopd}
+                                  autoValue={origTopd ?? effTopd}
+                                  isManual={Boolean(coletaTimeOverrides[c.id]?.topdSec !== undefined)}
+                                  onChange={val =>
+                                    setColetaTimeOverrides(prev => ({
+                                      ...prev,
+                                      [c.id]: { ...prev[c.id], topdSec: val }
+                                    }))
+                                  }
+                                  onReset={() =>
+                                    setColetaTimeOverrides(prev => {
+                                      const next = { ...prev };
+                                      if (next[c.id]) {
+                                        delete next[c.id].topdSec;
+                                        if (Object.keys(next[c.id]).length === 0) delete next[c.id];
+                                      }
+                                      return next;
+                                    })
+                                  }
+                                  unit="s"
+                                  decimals={0}
+                                  step={1}
+                                />
+                              ) : (
+                                '-'
+                              )}
+                            </td>
+                            <td className="py-2 px-3 text-on-surface-variant">{c.regra || 'IFR'}</td>
+                            <td className="py-2 px-3 text-on-surface-variant truncate max-w-[200px]" title={c.observacao}>
+                              {c.observacao || '-'}
+                            </td>
+                            <td className="py-2 px-3 text-on-surface-variant">{c.data || '-'}</td>
+                          </tr>
+                        );
+                      })}
                     </tbody>
                   </table>
                 </div>
@@ -961,11 +1283,14 @@ export function MetodologiaModal({
                               <td className="py-2.5 px-3 text-on-surface-variant">{count}</td>
                               <td className="py-2.5 px-3 text-right text-on-surface-variant">{(autoVal * 100).toFixed(2)}%</td>
                               <td className="py-2.5 px-3 text-right">
-                                <EditableCellInput
-                                  value={effectiveVal * 100}
+                                <EditableVar
+                                  value={effectiveVal}
+                                  autoValue={autoVal}
                                   isManual={isManual}
-                                  onChange={val => setOverride(`mix_${w.toLowerCase()}`, val / 100)}
-                                  unit="%"
+                                  onChange={val => setOverride(`mix_${w.toLowerCase()}`, val)}
+                                  onReset={() => setOverride(`mix_${w.toLowerCase()}`, null)}
+                                  isPercentage={true}
+                                  decimals={2}
                                   step={0.01}
                                 />
                               </td>
@@ -974,7 +1299,7 @@ export function MetodologiaModal({
                                   <button
                                     onClick={() => setOverride(`mix_${w.toLowerCase()}`, null)}
                                     className="p-1 hover:bg-surface-container-highest rounded text-amber-400 cursor-pointer"
-                                    title="Voltar ao automático"
+                                    title="Voltar ao automático (ou clique direito no valor)"
                                   >
                                     <RotateCcw size={12} />
                                   </button>
@@ -1019,22 +1344,16 @@ export function MetodologiaModal({
                               {rwy.name}
                             </span>
                             <div className="flex items-center gap-2">
-                              <EditableCellInput
-                                value={rwy.pu * 100}
+                              <EditableVar
+                                value={rwy.pu}
+                                autoValue={studyRunways.find(s => s.id === rwy.id)?.pu ?? rwy.pu}
                                 isManual={isManual}
-                                onChange={val => setOverride(`pu_${rwy.id}`, val / 100)}
-                                unit="%"
-                                step={1}
+                                onChange={val => setOverride(`pu_${rwy.id}`, val)}
+                                onReset={() => setOverride(`pu_${rwy.id}`, null)}
+                                isPercentage={true}
+                                decimals={2}
+                                step={0.01}
                               />
-                              {isManual && (
-                                <button
-                                  onClick={() => setOverride(`pu_${rwy.id}`, null)}
-                                  className="p-1 hover:bg-surface-container-highest rounded text-amber-400 cursor-pointer"
-                                  title="Restaurar PU original"
-                                >
-                                  <RotateCcw size={12} />
-                                </button>
-                              )}
                             </div>
                           </div>
 
@@ -1139,6 +1458,7 @@ export function MetodologiaModal({
                         const isManualSpdArr = `spdArr_${currentRwyParam.id}_${w}` in manualOverrides;
                         const isManualTopp = `topp_${currentRwyParam.id}_${w}` in manualOverrides;
                         const isManualTopd = `topd_${currentRwyParam.id}_${w}` in manualOverrides;
+                        const baseRwy = studyRunways.find(s => s.id === currentRwyParam.id) || currentRwyParam;
 
                         return (
                           <tr key={w} className="hover:bg-surface-container-high/30">
@@ -1146,30 +1466,39 @@ export function MetodologiaModal({
                             <td className="py-2.5 px-3 bg-rose-500/10 text-rose-300 font-semibold">
                               {(mixVal * 100).toFixed(2)}%
                             </td>
-                            <td className="py-2.5 px-3 border-l border-outline-variant bg-rose-500/10">
-                              <EditableCellInput
+                            <td className="py-2 px-3 border-l border-outline-variant bg-rose-500/10">
+                              <EditableVar
                                 value={currentRwyParam.speedsArr[w]}
+                                autoValue={baseRwy.speedsArr[w]}
                                 isManual={isManualSpdArr}
                                 onChange={val => setOverride(`spdArr_${currentRwyParam.id}_${w}`, val)}
+                                onReset={() => setOverride(`spdArr_${currentRwyParam.id}_${w}`, null)}
                                 unit="kt"
+                                decimals={0}
                                 step={1}
                               />
                             </td>
-                            <td className="py-2.5 px-3 border-l border-outline-variant bg-rose-500/10">
-                              <EditableCellInput
+                            <td className="py-2 px-3 border-l border-outline-variant bg-rose-500/10">
+                              <EditableVar
                                 value={currentRwyParam.topd[w]}
+                                autoValue={baseRwy.topd[w]}
                                 isManual={isManualTopd}
                                 onChange={val => setOverride(`topd_${currentRwyParam.id}_${w}`, val)}
+                                onReset={() => setOverride(`topd_${currentRwyParam.id}_${w}`, null)}
                                 unit="s"
+                                decimals={1}
                                 step={0.5}
                               />
                             </td>
-                            <td className="py-2.5 px-3 bg-rose-500/10">
-                              <EditableCellInput
+                            <td className="py-2 px-3 bg-rose-500/10">
+                              <EditableVar
                                 value={currentRwyParam.topp[w]}
+                                autoValue={baseRwy.topp[w]}
                                 isManual={isManualTopp}
                                 onChange={val => setOverride(`topp_${currentRwyParam.id}_${w}`, val)}
+                                onReset={() => setOverride(`topp_${currentRwyParam.id}_${w}`, null)}
                                 unit="s"
+                                decimals={1}
                                 step={0.5}
                               />
                             </td>
@@ -1187,11 +1516,14 @@ export function MetodologiaModal({
                       <span className="font-bold text-emerald-400">C - COMPRIMENTO DE APROXIMAÇÃO FINAL:</span>
                       <span className="text-[10px] text-on-surface-variant block">Distância do ponto comum (OM / FAF) até a cabeceira (THR)</span>
                     </div>
-                    <EditableCellInput
+                    <EditableVar
                       value={currentRwyParam.cNm}
+                      autoValue={studyRunways.find(s => s.id === currentRwyParam.id)?.cNm ?? currentRwyParam.cNm}
                       isManual={`c_${currentRwyParam.id}` in manualOverrides}
                       onChange={val => setOverride(`c_${currentRwyParam.id}`, val)}
+                      onReset={() => setOverride(`c_${currentRwyParam.id}`, null)}
                       unit="NM"
+                      decimals={1}
                       step={0.1}
                     />
                   </div>
@@ -1200,9 +1532,16 @@ export function MetodologiaModal({
                       <span className="font-bold text-emerald-400">Vm - VELOCIDADE MÉDIA PONDERADA:</span>
                       <span className="text-[10px] text-on-surface-variant block">Média ponderada na aproximação: Σ(pi · Vi)</span>
                     </div>
-                    <span className="font-bold text-base text-emerald-300">
-                      {activeRwyCalc.velMediaPonderadaKt.toFixed(1)} kt
-                    </span>
+                    <EditableVar
+                      value={activeRwyCalc.velMediaPonderadaKt}
+                      autoValue={baseActiveRwyCalc.velMediaPonderadaKt}
+                      isManual={`vm_${currentRwyParam.id}` in manualOverrides}
+                      onChange={val => setOverride(`vm_${currentRwyParam.id}`, val)}
+                      onReset={() => setOverride(`vm_${currentRwyParam.id}`, null)}
+                      unit="kt"
+                      decimals={1}
+                      step={1}
+                    />
                   </div>
                 </div>
 
@@ -1224,17 +1563,29 @@ export function MetodologiaModal({
                     </div>
 
                     <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                      {WAKE_ORDER.map(w => (
-                        <div key={w} className="p-2.5 bg-surface-container rounded-lg border border-outline-variant text-center space-y-1">
-                          <span className="text-[10px] font-bold text-on-surface-variant block">K ({w})</span>
-                          <div className="text-sm font-bold text-primary font-data-mono">
-                            {activeRwyCalc.fatorK[w].toFixed(2)} NM
+                      {WAKE_ORDER.map(w => {
+                        const isManualK = `fatorK_${currentRwyParam.id}_${w}` in manualOverrides;
+                        return (
+                          <div key={w} className="p-2.5 bg-surface-container rounded-lg border border-outline-variant text-center space-y-1">
+                            <span className="text-[10px] font-bold text-on-surface-variant block">K ({w})</span>
+                            <div className="flex justify-center">
+                              <EditableVar
+                                value={activeRwyCalc.fatorK[w]}
+                                autoValue={baseActiveRwyCalc.fatorK[w]}
+                                isManual={isManualK}
+                                onChange={val => setOverride(`fatorK_${currentRwyParam.id}_${w}`, val)}
+                                onReset={() => setOverride(`fatorK_${currentRwyParam.id}_${w}`, null)}
+                                unit="NM"
+                                decimals={2}
+                                step={0.05}
+                              />
+                            </div>
+                            <span className="text-[9px] text-on-surface-variant block">
+                              TOP: {Math.max(currentRwyParam.topd[w], currentRwyParam.topp[w]).toFixed(0)}s
+                            </span>
                           </div>
-                          <span className="text-[9px] text-on-surface-variant block">
-                            TOP: {Math.max(currentRwyParam.topd[w], currentRwyParam.topp[w]).toFixed(0)}s
-                          </span>
-                        </div>
-                      ))}
+                        );
+                      })}
                     </div>
                     <p className="text-[11px] text-on-surface-variant/90 leading-relaxed italic border-t border-outline-variant/60 pt-2">
                       * Conforme a metodologia atualizada da MCA 100-26, o Fator K converte o tempo de ocupação de pista em distância de separação radar (NM), calculando diretamente a separação necessária e o buffer da operação 2A1D, sem necessidade de buffers empíricos adicionais.
@@ -1307,7 +1658,7 @@ export function MetodologiaModal({
                 </div>
               </div>
 
-              {/* Lado a Lado: CÁLCULO DO α e CÁLCULO DO β */}
+              {/* Lado a Lado: CÁLCULO DO α e CÁLCULO DO β (TOTALMENTE EDITÁVEL COM BOTÃO DIREITO PARA RESTAURAR) */}
               <div className="grid grid-cols-1 xl:grid-cols-2 gap-6">
                 {/* BLOCO CÁLCULO DO α */}
                 <div className="bg-surface-container border border-outline-variant rounded-xl p-4 shadow-sm space-y-4">
@@ -1319,40 +1670,67 @@ export function MetodologiaModal({
 
                   <div>
                     <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Sij (Separação Mínima em Milhas Náuticas):
+                      Sij (Separação Mínima em Milhas Náuticas - Editável célula a célula):
                     </span>
-                    <MatrixTable
+                    <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
                       data={activeRwyCalc.sij}
-                      format={val => val.toFixed(0)}
-                      cellClassName="bg-rose-500/10 text-rose-200"
+                      autoData={baseActiveRwyCalc.sij}
+                      manualKeys={Object.fromEntries(
+                        WAKE_ORDER.flatMap((_, i) =>
+                          WAKE_ORDER.map((__, j) => [`${i}_${j}`, `sij_${currentRwyParam.id}_${i}_${j}` in manualOverrides])
+                        )
+                      )}
+                      onChangeCell={(i, j, val) => setOverride(`sij_${currentRwyParam.id}_${i}_${j}`, val)}
+                      onResetCell={(i, j) => setOverride(`sij_${currentRwyParam.id}_${i}_${j}`, null)}
+                      formatDecimals={0}
+                      unit="NM"
+                      step={1}
                     />
                   </div>
 
                   <div>
                     <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Tij - Tempos de Separação de Aproximação (segundos):
+                      Tij - Tempos de Separação de Aproximação (segundos - Editável):
                     </span>
-                    <MatrixTable
+                    <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
                       data={activeRwyCalc.tijArr}
-                      format={val => val.toFixed(0)}
-                      cellClassName="bg-rose-500/10 text-rose-200"
+                      autoData={baseActiveRwyCalc.tijArr}
+                      manualKeys={Object.fromEntries(
+                        WAKE_ORDER.flatMap((_, i) =>
+                          WAKE_ORDER.map((__, j) => [`${i}_${j}`, `tijArr_${currentRwyParam.id}_${i}_${j}` in manualOverrides])
+                        )
+                      )}
+                      onChangeCell={(i, j, val) => setOverride(`tijArr_${currentRwyParam.id}_${i}_${j}`, val)}
+                      onResetCell={(i, j) => setOverride(`tijArr_${currentRwyParam.id}_${i}_${j}`, null)}
+                      formatDecimals={0}
+                      unit="s"
+                      step={1}
                     />
                   </div>
 
                   <div>
                     <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Pij (Probabilidade pi × pj):
+                      Pij (Probabilidade pi × pj - Editável):
                     </span>
-                    <MatrixTable
+                    <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
                       data={activeRwyCalc.pij}
-                      format={val => (val * 100).toFixed(0) + '%'}
-                      cellClassName="bg-rose-500/10 text-rose-200"
+                      autoData={baseActiveRwyCalc.pij}
+                      manualKeys={Object.fromEntries(
+                        WAKE_ORDER.flatMap((_, i) =>
+                          WAKE_ORDER.map((__, j) => [`${i}_${j}`, `pij_${currentRwyParam.id}_${i}_${j}` in manualOverrides])
+                        )
+                      )}
+                      onChangeCell={(i, j, val) => setOverride(`pij_${currentRwyParam.id}_${i}_${j}`, val)}
+                      onResetCell={(i, j) => setOverride(`pij_${currentRwyParam.id}_${i}_${j}`, null)}
+                      formatDecimals={1}
+                      isPercentage={true}
+                      step={0.01}
                     />
                   </div>
 
@@ -1361,15 +1739,39 @@ export function MetodologiaModal({
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-emerald-400 text-lg">
                         α
                       </div>
-                      <div className="p-2 flex-1 bg-rose-500/10 text-rose-200 font-bold">
-                        <div>{activeRwyCalc.alphaSec.toFixed(2)} segundos</div>
-                        <div className="text-[10px] text-rose-300/80">{activeRwyCalc.alphaMin.toFixed(2)} minutos</div>
+                      <div className="p-2 flex-1 bg-rose-500/10 text-rose-200 font-bold space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] text-on-surface-variant">α (segundos):</span>
+                          <span className="text-xs font-bold text-emerald-300">{(activeRwyCalc.alphaMin * 60).toFixed(1)}s</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] text-on-surface-variant">α (minutos):</span>
+                          <EditableVar
+                            value={activeRwyCalc.alphaMin}
+                            autoValue={baseActiveRwyCalc.alphaMin}
+                            isManual={`alphaMin_${currentRwyParam.id}` in manualOverrides}
+                            onChange={val => setOverride(`alphaMin_${currentRwyParam.id}`, val)}
+                            onReset={() => setOverride(`alphaMin_${currentRwyParam.id}`, null)}
+                            unit="min"
+                            decimals={2}
+                            step={0.05}
+                          />
+                        </div>
                       </div>
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-primary text-xs font-label-caps">
                         A (CAP. EXCLUSIVA)
                       </div>
-                      <div className="bg-emerald-500/20 px-4 py-2 flex items-center justify-center font-bold text-emerald-300 text-xl font-data-mono">
-                        {activeRwyCalc.capArrHora} <span className="text-xs ml-1 font-normal">pousos/h</span>
+                      <div className="bg-emerald-500/20 px-3 py-2 flex items-center justify-center font-bold text-emerald-300 text-lg font-data-mono">
+                        <EditableVar
+                          value={activeRwyCalc.capArrHora}
+                          autoValue={baseActiveRwyCalc.capArrHora}
+                          isManual={`capArrHora_${currentRwyParam.id}` in manualOverrides}
+                          onChange={val => setOverride(`capArrHora_${currentRwyParam.id}`, val)}
+                          onReset={() => setOverride(`capArrHora_${currentRwyParam.id}`, null)}
+                          unit="pousos/h"
+                          decimals={0}
+                          step={1}
+                        />
                       </div>
                     </div>
                   </div>
@@ -1385,7 +1787,7 @@ export function MetodologiaModal({
 
                   <div>
                     <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Sij (Separação ICA 100-37 em segundos):
+                      Sij DEP (Separação ICA 100-37 em segundos):
                     </span>
                     <MatrixTable
                       headers={WAKE_ORDER}
@@ -1398,27 +1800,45 @@ export function MetodologiaModal({
 
                   <div>
                     <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Tij DEP - Tempos de Separação de Decolagem (segundos):
+                      Tij DEP - Tempos de Separação de Decolagem (segundos - Editável):
                     </span>
-                    <MatrixTable
+                    <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
                       data={activeRwyCalc.tijDep}
-                      format={val => val.toFixed(0)}
-                      cellClassName="bg-rose-500/10 text-rose-200"
+                      autoData={baseActiveRwyCalc.tijDep}
+                      manualKeys={Object.fromEntries(
+                        WAKE_ORDER.flatMap((_, i) =>
+                          WAKE_ORDER.map((__, j) => [`${i}_${j}`, `tijDep_${currentRwyParam.id}_${i}_${j}` in manualOverrides])
+                        )
+                      )}
+                      onChangeCell={(i, j, val) => setOverride(`tijDep_${currentRwyParam.id}_${i}_${j}`, val)}
+                      onResetCell={(i, j) => setOverride(`tijDep_${currentRwyParam.id}_${i}_${j}`, null)}
+                      formatDecimals={0}
+                      unit="s"
+                      step={1}
                     />
                   </div>
 
                   <div>
                     <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Pij (Probabilidade pi × pj):
+                      Pij (Probabilidade pi × pj - Editável):
                     </span>
-                    <MatrixTable
+                    <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
                       data={activeRwyCalc.pij}
-                      format={val => (val * 100).toFixed(0) + '%'}
-                      cellClassName="bg-rose-500/10 text-rose-200"
+                      autoData={baseActiveRwyCalc.pij}
+                      manualKeys={Object.fromEntries(
+                        WAKE_ORDER.flatMap((_, i) =>
+                          WAKE_ORDER.map((__, j) => [`${i}_${j}`, `pij_${currentRwyParam.id}_${i}_${j}` in manualOverrides])
+                        )
+                      )}
+                      onChangeCell={(i, j, val) => setOverride(`pij_${currentRwyParam.id}_${i}_${j}`, val)}
+                      onResetCell={(i, j) => setOverride(`pij_${currentRwyParam.id}_${i}_${j}`, null)}
+                      formatDecimals={1}
+                      isPercentage={true}
+                      step={0.01}
                     />
                   </div>
 
@@ -1427,15 +1847,39 @@ export function MetodologiaModal({
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-amber-400 text-lg">
                         β
                       </div>
-                      <div className="p-2 flex-1 bg-rose-500/10 text-rose-200 font-bold">
-                        <div>{activeRwyCalc.betaSec.toFixed(2)} segundos</div>
-                        <div className="text-[10px] text-rose-300/80">{activeRwyCalc.betaMin.toFixed(2)} minutos</div>
+                      <div className="p-2 flex-1 bg-rose-500/10 text-rose-200 font-bold space-y-1">
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] text-on-surface-variant">β (segundos):</span>
+                          <span className="text-xs font-bold text-amber-300">{(activeRwyCalc.betaMin * 60).toFixed(1)}s</span>
+                        </div>
+                        <div className="flex items-center justify-between">
+                          <span className="text-[10px] text-on-surface-variant">β (minutos):</span>
+                          <EditableVar
+                            value={activeRwyCalc.betaMin}
+                            autoValue={baseActiveRwyCalc.betaMin}
+                            isManual={`betaMin_${currentRwyParam.id}` in manualOverrides}
+                            onChange={val => setOverride(`betaMin_${currentRwyParam.id}`, val)}
+                            onReset={() => setOverride(`betaMin_${currentRwyParam.id}`, null)}
+                            unit="min"
+                            decimals={2}
+                            step={0.05}
+                          />
+                        </div>
                       </div>
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-primary text-xs font-label-caps">
                         D (CAP. EXCLUSIVA)
                       </div>
-                      <div className="bg-amber-500/20 px-4 py-2 flex items-center justify-center font-bold text-amber-300 text-xl font-data-mono">
-                        {activeRwyCalc.capDepHora} <span className="text-xs ml-1 font-normal">dep/h</span>
+                      <div className="bg-amber-500/20 px-3 py-2 flex items-center justify-center font-bold text-amber-300 text-lg font-data-mono">
+                        <EditableVar
+                          value={activeRwyCalc.capDepHora}
+                          autoValue={baseActiveRwyCalc.capDepHora}
+                          isManual={`capDepHora_${currentRwyParam.id}` in manualOverrides}
+                          onChange={val => setOverride(`capDepHora_${currentRwyParam.id}`, val)}
+                          onReset={() => setOverride(`capDepHora_${currentRwyParam.id}`, null)}
+                          unit="dep/h"
+                          decimals={0}
+                          step={1}
+                        />
                       </div>
                     </div>
                   </div>
@@ -1488,33 +1932,78 @@ export function MetodologiaModal({
                 <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                   <div>
                     <span className="font-label-caps text-xs text-on-surface-variant font-bold block mb-1">
-                      Matriz Sijb (Espaçamento em Milhas para 2A1D):
+                      Matriz Sijb (Espaçamento em Milhas para 2A1D - Editável):
                     </span>
-                    <MatrixTable
+                    <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
                       data={activeRwyCalc.sijb}
-                      format={val => val.toFixed(2)}
-                      cellClassName="bg-rose-500/10 text-rose-200 font-semibold"
+                      autoData={baseActiveRwyCalc.sijb}
+                      manualKeys={Object.fromEntries(
+                        WAKE_ORDER.flatMap((_, i) =>
+                          WAKE_ORDER.map((__, j) => [`${i}_${j}`, `sijb_${currentRwyParam.id}_${i}_${j}` in manualOverrides])
+                        )
+                      )}
+                      onChangeCell={(i, j, val) => setOverride(`sijb_${currentRwyParam.id}_${i}_${j}`, val)}
+                      onResetCell={(i, j) => setOverride(`sijb_${currentRwyParam.id}_${i}_${j}`, null)}
+                      formatDecimals={2}
+                      unit="NM"
+                      step={0.05}
                     />
                   </div>
 
                   <div className="flex flex-col justify-center space-y-3 bg-surface-container-lowest p-4 rounded-xl border border-outline-variant font-data-mono text-xs">
-                    <div className="flex justify-between py-1 border-b border-outline-variant">
+                    <div className="flex justify-between items-center py-1 border-b border-outline-variant">
                       <span className="text-on-surface-variant">Separação Média Sb:</span>
-                      <span className="font-bold text-primary">{activeRwyCalc.sbNm.toFixed(2)} NM</span>
+                      <EditableVar
+                        value={activeRwyCalc.sbNm}
+                        autoValue={baseActiveRwyCalc.sbNm}
+                        isManual={`sbNm_${currentRwyParam.id}` in manualOverrides}
+                        onChange={val => setOverride(`sbNm_${currentRwyParam.id}`, val)}
+                        onReset={() => setOverride(`sbNm_${currentRwyParam.id}`, null)}
+                        unit="NM"
+                        decimals={2}
+                        step={0.05}
+                      />
                     </div>
-                    <div className="flex justify-between py-1 border-b border-outline-variant">
+                    <div className="flex justify-between items-center py-1 border-b border-outline-variant">
                       <span className="text-on-surface-variant">Tempo de Separação Sb (Min):</span>
-                      <span className="font-bold text-primary">{activeRwyCalc.sbMin.toFixed(2)} MIN ({activeRwyCalc.sbSec.toFixed(1)}s)</span>
+                      <EditableVar
+                        value={activeRwyCalc.sbMin}
+                        autoValue={baseActiveRwyCalc.sbMin}
+                        isManual={`sbMin_${currentRwyParam.id}` in manualOverrides}
+                        onChange={val => setOverride(`sbMin_${currentRwyParam.id}`, val)}
+                        onReset={() => setOverride(`sbMin_${currentRwyParam.id}`, null)}
+                        unit="min"
+                        decimals={2}
+                        step={0.05}
+                      />
                     </div>
-                    <div className="flex justify-between py-1 border-b border-outline-variant">
+                    <div className="flex justify-between items-center py-1 border-b border-outline-variant">
                       <span className="text-on-surface-variant">Buffer 2A1D (b = Sb - α):</span>
-                      <span className="font-bold text-purple-400">{activeRwyCalc.bMin.toFixed(2)} Min ({activeRwyCalc.bSec.toFixed(1)}s)</span>
+                      <EditableVar
+                        value={activeRwyCalc.bMin}
+                        autoValue={baseActiveRwyCalc.bMin}
+                        isManual={`bMin_${currentRwyParam.id}` in manualOverrides}
+                        onChange={val => setOverride(`bMin_${currentRwyParam.id}`, val)}
+                        onReset={() => setOverride(`bMin_${currentRwyParam.id}`, null)}
+                        unit="min"
+                        decimals={2}
+                        step={0.05}
+                      />
                     </div>
-                    <div className="flex justify-between py-2 bg-emerald-500/10 px-3 rounded text-emerald-300 font-bold text-sm">
+                    <div className="flex justify-between items-center py-2 bg-emerald-500/10 px-3 rounded text-emerald-300 font-bold text-sm">
                       <span>Capacidade 2A1D Pousos (A = 60 / (α + b)):</span>
-                      <span>{activeRwyCalc.capMistaPousos} pousos/h</span>
+                      <EditableVar
+                        value={activeRwyCalc.capMistaPousos}
+                        autoValue={baseActiveRwyCalc.capMistaPousos}
+                        isManual={`capMista_${currentRwyParam.id}` in manualOverrides}
+                        onChange={val => setOverride(`capMista_${currentRwyParam.id}`, val)}
+                        onReset={() => setOverride(`capMista_${currentRwyParam.id}`, null)}
+                        unit="pousos/h"
+                        decimals={0}
+                        step={1}
+                      />
                     </div>
                   </div>
                 </div>
@@ -1547,9 +2036,31 @@ export function MetodologiaModal({
                         ))}
                         <tr className="bg-surface-container-high font-bold border-t border-outline-variant">
                           <td className="py-2 px-3 text-left">alfabeta / buffer</td>
-                          <td className="py-2 px-3 text-emerald-400">{systemResult.alphaGlobalMin.toFixed(2)}</td>
+                          <td className="py-1 px-3 text-emerald-400">
+                            <EditableVar
+                              value={systemResult.alphaGlobalMin}
+                              autoValue={baseSystemResult.alphaGlobalMin}
+                              isManual={'alfabetaGlobalMin' in manualOverrides}
+                              onChange={val => setOverride('alfabetaGlobalMin', val)}
+                              onReset={() => setOverride('alfabetaGlobalMin', null)}
+                              unit="min"
+                              decimals={2}
+                              step={0.05}
+                            />
+                          </td>
                           <td className="py-2 px-3">100%</td>
-                          <td className="py-2 px-3 text-purple-300">{systemResult.bGlobalMin.toFixed(2)}</td>
+                          <td className="py-1 px-3 text-purple-300">
+                            <EditableVar
+                              value={systemResult.bGlobalMin}
+                              autoValue={baseSystemResult.bGlobalMin}
+                              isManual={'bufferGlobalMin' in manualOverrides}
+                              onChange={val => setOverride('bufferGlobalMin', val)}
+                              onReset={() => setOverride('bufferGlobalMin', null)}
+                              unit="min"
+                              decimals={2}
+                              step={0.05}
+                            />
+                          </td>
                         </tr>
                       </tbody>
                     </table>
@@ -1569,19 +2080,55 @@ export function MetodologiaModal({
                   <div className="p-5 bg-surface-container-lowest border border-outline-variant rounded-xl space-y-3 font-data-mono">
                     <div className="flex justify-between items-center text-sm py-1 border-b border-outline-variant">
                       <span className="text-on-surface-variant font-semibold">Pousos Balanceados:</span>
-                      <span className="text-xl font-bold text-emerald-400">{systemResult.capBalanceadaArr} A</span>
+                      <EditableVar
+                        value={systemResult.capBalanceadaArr}
+                        autoValue={baseSystemResult.capBalanceadaArr}
+                        isManual={'capBalanceadaArr' in manualOverrides}
+                        onChange={val => setOverride('capBalanceadaArr', val)}
+                        onReset={() => setOverride('capBalanceadaArr', null)}
+                        unit="A"
+                        decimals={0}
+                        step={1}
+                      />
                     </div>
                     <div className="flex justify-between items-center text-sm py-1 border-b border-outline-variant">
                       <span className="text-on-surface-variant font-semibold">Decolagens Balanceadas:</span>
-                      <span className="text-xl font-bold text-amber-400">{systemResult.capBalanceadaDep} D</span>
+                      <EditableVar
+                        value={systemResult.capBalanceadaDep}
+                        autoValue={baseSystemResult.capBalanceadaDep}
+                        isManual={'capBalanceadaDep' in manualOverrides}
+                        onChange={val => setOverride('capBalanceadaDep', val)}
+                        onReset={() => setOverride('capBalanceadaDep', null)}
+                        unit="D"
+                        decimals={0}
+                        step={1}
+                      />
                     </div>
                     <div className="flex justify-between items-center text-base py-2 bg-emerald-500/10 px-3 rounded border border-emerald-500/30">
                       <span className="font-bold text-emerald-300">Csp (Capacidade Sistema de Pistas):</span>
-                      <span className="text-2xl font-bold text-emerald-400">{systemResult.cspBalanceada} mov/h</span>
+                      <EditableVar
+                        value={systemResult.cspBalanceada}
+                        autoValue={baseSystemResult.cspBalanceada}
+                        isManual={'cspBalanceada' in manualOverrides}
+                        onChange={val => setOverride('cspBalanceada', val)}
+                        onReset={() => setOverride('cspBalanceada', null)}
+                        unit="mov/h"
+                        decimals={0}
+                        step={1}
+                      />
                     </div>
                     <div className="flex justify-between items-center text-xs py-1.5 px-3 bg-blue-500/10 rounded border border-blue-500/20 text-blue-300">
                       <span>80% da CSP (Planejamento ATFM):</span>
-                      <span className="font-bold">{systemResult.csp80Percent.toFixed(1)} mov/h</span>
+                      <EditableVar
+                        value={systemResult.csp80Percent}
+                        autoValue={baseSystemResult.csp80Percent}
+                        isManual={'csp80Percent' in manualOverrides}
+                        onChange={val => setOverride('csp80Percent', val)}
+                        onReset={() => setOverride('csp80Percent', null)}
+                        unit="mov/h"
+                        decimals={1}
+                        step={0.5}
+                      />
                     </div>
                   </div>
                 </div>
@@ -2098,34 +2645,186 @@ function TabButton({
   );
 }
 
-// Subcomponente de Input Editável com Formatação Condicional
-function EditableCellInput({
+// Subcomponente de Variável Editável com Formatação Condicional e Reset via Botão Direito
+export function EditableVar({
   value,
+  autoValue,
   isManual,
   onChange,
+  onReset,
   unit,
-  step = 1
+  decimals = 2,
+  step = 0.1,
+  isPercentage = false,
+  className = ''
 }: {
   value: number;
+  autoValue: number;
   isManual: boolean;
   onChange: (val: number) => void;
+  onReset: () => void;
+  unit?: string;
+  decimals?: number;
+  step?: number;
+  isPercentage?: boolean;
+  className?: string;
+}) {
+  const [isEditing, setIsEditing] = useState(false);
+  const displayVal = isPercentage ? value * 100 : value;
+  const autoDisplayVal = isPercentage ? autoValue * 100 : autoValue;
+  const [tempVal, setTempVal] = useState(displayVal.toFixed(decimals));
+
+  useEffect(() => {
+    setTempVal(displayVal.toFixed(decimals));
+  }, [displayVal, decimals]);
+
+  const handleCommit = () => {
+    setIsEditing(false);
+    const parsed = parseFloat(tempVal);
+    if (isNaN(parsed)) {
+      setTempVal(displayVal.toFixed(decimals));
+      return;
+    }
+    const finalVal = isPercentage ? parsed / 100 : parsed;
+    if (Math.abs(finalVal - autoValue) < 0.0001) {
+      onReset();
+    } else {
+      onChange(finalVal);
+    }
+  };
+
+  if (isEditing) {
+    return (
+      <div className="inline-flex items-center gap-1 justify-end">
+        <input
+          type="number"
+          step={step}
+          autoFocus
+          value={tempVal}
+          onChange={e => setTempVal(e.target.value)}
+          onKeyDown={e => {
+            if (e.key === 'Enter') handleCommit();
+            if (e.key === 'Escape') {
+              setIsEditing(false);
+              setTempVal(displayVal.toFixed(decimals));
+            }
+          }}
+          onBlur={handleCommit}
+          className="w-20 px-1.5 py-0.5 text-right font-data-mono text-xs rounded border border-primary bg-surface-container-highest text-on-surface outline-none shadow-inner"
+        />
+        {unit && <span className="text-[10px] text-on-surface-variant font-data-mono">{unit}</span>}
+      </div>
+    );
+  }
+
+  return (
+    <div
+      onContextMenu={e => {
+        e.preventDefault();
+        if (isManual) onReset();
+      }}
+      onClick={() => setIsEditing(true)}
+      title={
+        isManual
+          ? `Valor manual: ${displayVal.toFixed(decimals)}${unit || ''} (Automático: ${autoDisplayVal.toFixed(decimals)}${unit || ''}). Clique com botão direito ou no ↺ para restaurar.`
+          : `Clique para editar manualmente este valor.`
+      }
+      className={`group relative inline-flex items-center gap-1 justify-end px-1.5 py-0.5 rounded cursor-pointer transition-all select-none ${
+        isManual
+          ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.25)] hover:bg-amber-500/30'
+          : 'hover:bg-surface-container-high/60 border border-transparent hover:border-outline-variant/60 text-on-surface'
+      } ${className}`}
+    >
+      {isManual && (
+        <span className="w-1.5 h-1.5 rounded-full bg-amber-400 shrink-0" title="Valor alterado manualmente" />
+      )}
+      <span className="font-data-mono text-xs text-right">
+        {displayVal.toFixed(decimals)}
+        {unit && <span className="text-[10px] ml-0.5 opacity-80">{unit}</span>}
+      </span>
+      {isManual && (
+        <button
+          type="button"
+          onClick={e => {
+            e.stopPropagation();
+            onReset();
+          }}
+          className="opacity-60 hover:opacity-100 text-amber-300 hover:text-amber-100 p-0.5 transition-opacity cursor-pointer"
+          title="Restaurar valor automático (ou clique com botão direito)"
+        >
+          <RotateCcw size={10} />
+        </button>
+      )}
+    </div>
+  );
+}
+
+// Subcomponente de Renderização e Edição de Matrizes
+export function EditableMatrixTable({
+  headers,
+  rows,
+  data,
+  autoData,
+  manualKeys,
+  onChangeCell,
+  onResetCell,
+  formatDecimals = 0,
+  unit,
+  step = 1,
+  isPercentage = false
+}: {
+  headers: string[];
+  rows: string[];
+  data: number[][];
+  autoData?: number[][];
+  manualKeys: Record<string, boolean>;
+  onChangeCell: (i: number, j: number, val: number) => void;
+  onResetCell: (i: number, j: number) => void;
+  formatDecimals?: number;
   unit?: string;
   step?: number;
+  isPercentage?: boolean;
 }) {
   return (
-    <div className="inline-flex items-center gap-1 justify-end">
-      <input
-        type="number"
-        step={step}
-        value={Number(value.toFixed(2))}
-        onChange={e => onChange(parseFloat(e.target.value))}
-        className={`w-20 px-2 py-1 text-right font-data-mono text-xs rounded border transition-all ${
-          isManual
-            ? 'bg-amber-500/25 border-amber-500 text-amber-200 font-bold shadow-[0_0_8px_rgba(245,158,11,0.3)]'
-            : 'bg-surface-container/70 border-outline-variant text-on-surface focus:border-primary'
-        }`}
-      />
-      {unit && <span className="text-[10px] text-on-surface-variant font-data-mono">{unit}</span>}
+    <div className="overflow-x-auto border border-outline-variant rounded-lg">
+      <table className="w-full text-center border-collapse text-xs font-data-mono">
+        <thead>
+          <tr className="border-b border-outline-variant bg-surface-container-high/60 text-[10px] font-label-caps text-on-surface-variant">
+            <th className="py-1.5 px-2 text-left">LÍDER \ SEGUIDOR</th>
+            {headers.map(h => (
+              <th key={h} className="py-1.5 px-2">
+                {h}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody className="divide-y divide-outline-variant/50">
+          {rows.map((rowName, i) => (
+            <tr key={rowName} className="hover:bg-surface-container-high/30">
+              <td className="py-1.5 px-2 font-bold text-left text-primary">{rowName}</td>
+              {data[i]?.map((val, j) => {
+                const isManual = manualKeys[`${i}_${j}`] || false;
+                const autoVal = autoData?.[i]?.[j] ?? val;
+                return (
+                  <td key={j} className="py-1 px-1 text-center">
+                    <EditableVar
+                      value={val}
+                      autoValue={autoVal}
+                      isManual={isManual}
+                      onChange={v => onChangeCell(i, j, v)}
+                      onReset={() => onResetCell(i, j)}
+                      decimals={formatDecimals}
+                      unit={unit}
+                      step={step}
+                      isPercentage={isPercentage}
+                    />
+                  </td>
+                );
+              })}
+            </tr>
+          ))}
+        </tbody>
+      </table>
     </div>
   );
 }

@@ -683,13 +683,11 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           </div>
 
           <div className="mt-auto w-full px-1 space-y-2">
-            {isBetaChannel && (
-              <SidebarButton
-                icon={<Calculator size={18} className="text-amber-400" />}
-                label="METODOLOGIA"
-                onClick={() => setShowMetodologiaModal(true)}
-              />
-            )}
+            <SidebarButton
+              icon={<Calculator size={18} className="text-primary" />}
+              label="METODOLOGIA"
+              onClick={() => setShowMetodologiaModal(true)}
+            />
             <SidebarButton
               icon={<BookOpen size={18} />}
               label="TUTORIAL"
@@ -1315,38 +1313,18 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
                     </div>
                   </button>
 
-                  {isBetaChannel ? (
-                    <button
-                      onClick={() => { setShowMetodologiaModal(true); setShowSettingsModal(false); }}
-                      className="w-full p-3 bg-surface-container hover:bg-surface-container-high border border-amber-500/40 rounded-xl transition-colors flex items-center justify-between text-amber-300 cursor-pointer"
-                    >
-                      <div className="flex items-center gap-2">
-                        <Calculator size={18} />
-                        <span className="font-label-caps text-xs font-bold">METODOLOGIA E CÁLCULOS</span>
-                      </div>
-                      <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-bold font-data-mono border border-amber-500/30">
-                        BETA
-                      </span>
-                    </button>
-                  ) : (
-                    <button
-                      onClick={() => {
-                        window.history.pushState({}, '', '/beta');
-                        setIsBetaChannel(true);
-                        localStorage.setItem('app_channel', 'beta');
-                        setShowMetodologiaModal(true);
-                        setShowSettingsModal(false);
-                      }}
-                      className="w-full p-2.5 bg-surface-container/40 hover:bg-surface-container border border-outline-variant/60 rounded-xl transition-colors flex items-center justify-between text-on-surface-variant text-[11px] cursor-pointer"
-                      title="Ativar e acessar o canal de metodologia MCA 100-26"
-                    >
-                      <div className="flex items-center gap-2">
-                        <Calculator size={16} />
-                        <span className="font-label-caps">TESTAR METODOLOGIA (CANAL BETA)</span>
-                      </div>
-                      <span className="text-[10px] text-primary font-bold font-data-mono">/beta</span>
-                    </button>
-                  )}
+                  <button
+                    onClick={() => { setShowMetodologiaModal(true); setShowSettingsModal(false); }}
+                    className="w-full p-3 bg-surface-container hover:bg-surface-container-high border border-outline-variant rounded-xl transition-colors flex items-center justify-between text-primary cursor-pointer"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Calculator size={18} />
+                      <span className="font-label-caps text-xs font-bold">METODOLOGIA DE CAPACIDADE DE PISTA</span>
+                    </div>
+                    <span className="text-[10px] bg-primary/10 text-primary px-2 py-0.5 rounded font-bold font-data-mono border border-primary/30">
+                      MCA 100-26
+                    </span>
+                  </button>
 
                   <button
                     onClick={() => { setShowTutorialModal(true); setShowSettingsModal(false); }}
