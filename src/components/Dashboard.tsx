@@ -61,31 +61,9 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
   const [showTutorialModal, setShowTutorialModal] = useState(false);
   const [showMetodologiaModal, setShowMetodologiaModal] = useState(() => {
     if (typeof window === 'undefined') return false;
-    return window.location.pathname.toLowerCase().startsWith('/beta');
-  });
-
-  // Detecção do Canal Beta (/beta, ?beta=1, deploy de preview do Vercel ou persistência local)
-  const [isBetaChannel, setIsBetaChannel] = useState<boolean>(() => {
-    if (typeof window === 'undefined') return false;
     const path = window.location.pathname.toLowerCase();
     const query = window.location.search.toLowerCase();
-    const hash = window.location.hash.toLowerCase();
-    const host = window.location.hostname.toLowerCase();
-
-    // Se estiver em um deploy de preview/branch do Vercel ou localhost, ativa automaticamente
-    const isPreviewDeployment =
-      host.includes('-git-') ||
-      host.includes('projects-') ||
-      host.includes('localhost') ||
-      host.includes('127.0.0.1');
-
-    return (
-      isPreviewDeployment ||
-      path.includes('/beta') ||
-      query.includes('beta') ||
-      hash.includes('beta') ||
-      localStorage.getItem('app_channel') === 'beta'
-    );
+    return path.includes('beta') || query.includes('metodologia');
   });
   const [operationMode, setOperationMode] = useState<'BOTH' | 'DEP' | 'ARR'>('BOTH');
   const [mobileOpMode, setMobileOpMode] = useState<'DEP' | 'ARR'>('DEP');
@@ -504,11 +482,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           <span className="font-label-caps font-bold tracking-widest text-primary text-xs hidden md:inline lg:hidden">
             CAPACIDADE ATC
           </span>
-          {isBetaChannel && (
-            <span className="px-2 py-0.5 rounded text-[10px] font-bold font-data-mono tracking-widest bg-amber-500/20 text-amber-300 border border-amber-500/40 hidden sm:inline-flex items-center gap-1">
-              CANAL BETA
-            </span>
-          )}
+
 
           {/* Quick desktop/tablet mode switcher */}
           <div className="hidden md:flex items-center gap-1 bg-surface-container/60 p-0.5 rounded-lg border border-outline-variant/40">
