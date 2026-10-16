@@ -99,7 +99,7 @@ export function MetodologiaModal({
     initialValidRwys.length === 1 ? initialValidRwys[0] : '07/25'
   );
 
-  // Lista dinâmica de pistas do estudo (customizável ou importada, sem presets fixos)
+  // Lista dinâmica de pistas do estudo (customizável ou importada, tudo zerado se não houver dados)
   const [studyRunways, setStudyRunways] = useState<RunwayParam[]>(() => {
     if (initialValidRwys.length > 0) {
       const puEach = 1 / initialValidRwys.length;
@@ -108,10 +108,10 @@ export function MetodologiaModal({
         name: rwyName.startsWith('RWY') ? rwyName : `RWY ${rwyName}`,
         pu: puEach,
         cNm: 5,
-        speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
-        speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
-        topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-        topd: { SUPER: 0, H: 90, M: 70, L: 65 }
+        speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+        speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+        topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+        topd: { SUPER: 0, H: 0, M: 0, L: 0 }
       }));
     }
     return [
@@ -120,20 +120,20 @@ export function MetodologiaModal({
         name: 'RWY 07',
         pu: 0.5,
         cNm: 5,
-        speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
-        speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
-        topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-        topd: { SUPER: 0, H: 90, M: 70, L: 65 }
+        speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+        speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+        topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+        topd: { SUPER: 0, H: 0, M: 0, L: 0 }
       },
       {
         id: '25',
         name: 'RWY 25',
         pu: 0.5,
         cNm: 5,
-        speedsArr: { SUPER: 0, H: 140, M: 140, L: 110 },
-        speedsDep: { SUPER: 0, H: 150, M: 145, L: 120 },
-        topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-        topd: { SUPER: 0, H: 90, M: 70, L: 65 }
+        speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+        speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+        topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+        topd: { SUPER: 0, H: 0, M: 0, L: 0 }
       }
     ];
   });
@@ -152,6 +152,14 @@ export function MetodologiaModal({
 
   // Fixo FAF selecionado como referência para C, TFINAL e velocidade de aproximação
   const [selectedFaf, setSelectedFaf] = useState<'FAF' | 'FAF1' | 'FAF2'>('FAF');
+
+  // Mix baseline/padrão configurável no modal de aeródromo e pistas (zerado por padrão)
+  const [configuredBaselineMix, setConfiguredBaselineMix] = useState<WakeMix>({
+    super: 0,
+    h: 0,
+    m: 0,
+    l: 0
+  });
 
   // Configuração individual dos até 3 FAFs (distância C em NM e tempo de referência em segundos)
   const [fafConfigs, setFafConfigs] = useState<Record<'FAF' | 'FAF1' | 'FAF2', { distNm: number | ''; tempoSec: number | '' }>>(() => {
@@ -298,7 +306,7 @@ export function MetodologiaModal({
     return pistaRestrita || twyRestrita || esteiraRestrita || filterOpType !== 'ALL';
   }, [filterActiveRwys, filterActiveTwys, filterActiveWakes, filterOpType]);
 
-  // 1. CÁLCULO AUTOMÁTICO DO MIX A PARTIR DAS COLETAS FILTRADAS
+  // 1. CÁLCULO AUTOMÁTICO DO MIX A PARTIR DAS COLETAS FILTRADAS (OU BASELINE CONFIGURADO)
   const autoMix: WakeMix = useMemo(() => {
     if (filteredColetas.length > 0) {
       const counts: Record<WakeCategory, number> = { SUPER: 0, H: 0, M: 0, L: 0 };
@@ -313,8 +321,8 @@ export function MetodologiaModal({
         l: counts.L / total
       };
     }
-    return { super: 0, h: 0.10, m: 0.70, l: 0.20 };
-  }, [filteredColetas]);
+    return configuredBaselineMix;
+  }, [filteredColetas, configuredBaselineMix]);
 
   // Mix efetivo com possíveis overrides
   const effectiveMix: WakeMix = useMemo(() => {
@@ -405,8 +413,8 @@ export function MetodologiaModal({
               spd[w] = computedSpeed;
             }
           }
-        } else {
-          // Se não houver dados coletados dessa esteira, calcula com o tempo padrão do FAF ativo
+        } else if (rwyColetas.length > 0) {
+          // Apenas se houver coletas cadastradas nesta cabeceira, usa o tempo padrão do FAF ativo para esteiras sem voo
           const cfg = fafConfigs[selectedFaf];
           if (cfg && typeof cfg.tempoSec === 'number' && cfg.tempoSec > 0) {
             avgTfinal[w] = cfg.tempoSec;
@@ -3087,6 +3095,84 @@ export function MetodologiaModal({
                     + ADICIONAR
                   </button>
                 </div>
+              </div>
+
+              {/* CONFIGURAÇÃO DO MIX DE AERONAVES (BASELINE) */}
+              <div className="pt-3 border-t border-outline-variant space-y-2">
+                <div className="flex items-center justify-between flex-wrap gap-2">
+                  <div>
+                    <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-1.5">
+                      <Layers size={14} className="text-primary" />
+                      MIX DE AERONAVES BASELINE / PADRÃO (%):
+                    </span>
+                    <p className="text-[10px] text-on-surface-variant font-data-mono mt-0.5">
+                      Defina a proporção padrão (%) das 4 esteiras para estudos sem coletas. Ao importar uma planilha, o mix é calculado automaticamente.
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setConfiguredBaselineMix({ super: 0, h: 0, m: 0, l: 0 })}
+                      className="px-2 py-0.5 text-[10px] font-data-mono text-on-surface-variant hover:text-error hover:bg-surface-container rounded border border-outline-variant transition-colors cursor-pointer"
+                      title="Zerar todos os valores do mix"
+                    >
+                      Zerar Mix
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setConfiguredBaselineMix({ super: 0, h: 0, m: 0.70, l: 0.30 })}
+                      className="px-2 py-0.5 text-[10px] font-data-mono text-primary hover:bg-surface-container rounded border border-primary/30 transition-colors cursor-pointer"
+                      title="Preencher padrão aviação comercial (70% M / 30% L)"
+                    >
+                      Comercial (70/30)
+                    </button>
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+                  {(['super', 'h', 'm', 'l'] as const).map(wKey => {
+                    const label = wKey.toUpperCase();
+                    const valPct = Number((configuredBaselineMix[wKey] * 100).toFixed(2));
+                    return (
+                      <div key={wKey} className="p-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest flex items-center justify-between gap-1">
+                        <span className="font-bold text-xs text-primary">{label}:</span>
+                        <div className="flex items-center gap-1">
+                          <input
+                            type="number"
+                            step={0.1}
+                            min={0}
+                            max={100}
+                            value={valPct}
+                            onChange={e => {
+                              const parsed = parseFloat(e.target.value) || 0;
+                              setConfiguredBaselineMix(prev => ({
+                                ...prev,
+                                [wKey]: parsed / 100
+                              }));
+                            }}
+                            className="w-16 px-1.5 py-0.5 text-right font-data-mono font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
+                          />
+                          <span className="text-xs text-on-surface-variant font-data-mono">%</span>
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+
+                {/* Totalizador do Mix */}
+                {(() => {
+                  const totalPct = (configuredBaselineMix.super + configuredBaselineMix.h + configuredBaselineMix.m + configuredBaselineMix.l) * 100;
+                  const is100 = Math.abs(totalPct - 100) < 0.1;
+                  const isZero = totalPct === 0;
+                  return (
+                    <div className="flex items-center justify-between text-[11px] font-data-mono px-1 text-on-surface-variant">
+                      <span>Total do Mix Baseline:</span>
+                      <span className={`font-bold ${isZero ? 'text-on-surface-variant' : is100 ? 'text-emerald-400' : 'text-amber-400'}`}>
+                        {totalPct.toFixed(1)}% {isZero ? '(zerado)' : is100 ? '✓ (100%)' : '(atenção: difere de 100%)'}
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* CONFIGURAÇÃO DOS FIXOS DE APROXIMAÇÃO FINAL (C / TFINAL / VELOCIDADE) */}
