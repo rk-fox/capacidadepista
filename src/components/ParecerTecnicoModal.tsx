@@ -89,6 +89,7 @@ export function ParecerTecnicoModal({
   });
 
   const [isEditing, setIsEditing] = useState(false);
+  const [formatoTabelaPares, setFormatoTabelaPares] = useState<'horizontal' | 'vertical'>('horizontal');
 
   const handlePrint = () => {
     window.print();
@@ -855,64 +856,146 @@ export function ParecerTecnicoModal({
                 </table>
               </div>
 
-              {/* TABELA ESTRUTURADA DE PARES ORDENADOS (A, D) */}
+              {/* TABELA DE PARES ORDENADOS (A, D) */}
               <div className="pt-2">
-                <h4 className="font-bold text-xs uppercase mb-1">
-                  6.1 Tabela de Pares Ordenados da Capacidade Dinâmica Recomendada (A, D):
-                </h4>
+                <div className="flex items-center justify-between mb-1">
+                  <h4 className="font-bold text-xs uppercase">
+                    6.1 Pares Ordenados da Capacidade Dinâmica Recomendada (A, D):
+                  </h4>
+                  {isEditing && (
+                    <div className="flex items-center gap-1 text-[11px] font-sans print:hidden">
+                      <button
+                        type="button"
+                        onClick={() => setFormatoTabelaPares('horizontal')}
+                        className={`px-2 py-0.5 rounded font-bold transition-colors cursor-pointer ${
+                          formatoTabelaPares === 'horizontal'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        Horizontal (Padrão)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setFormatoTabelaPares('vertical')}
+                        className={`px-2 py-0.5 rounded font-bold transition-colors cursor-pointer ${
+                          formatoTabelaPares === 'vertical'
+                            ? 'bg-slate-900 text-white'
+                            : 'bg-slate-100 hover:bg-slate-200 text-slate-700'
+                        }`}
+                      >
+                        Vertical (3 Colunas)
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <p className="text-justify text-xs text-slate-700 mb-2">
-                  A tabela abaixo detalha o envelope de operação mista hora a hora, indicando a quantidade de partidas atendíveis em função do número de chegadas prioritárias. A linha em destaque corresponde ao ponto de equilíbrio balanceado homologado.
+                  A relação abaixo detalha a curva de capacidade mista hora a hora, indicando a quantidade de partidas atendíveis em função do número de chegadas priorizadas. A coluna em destaque corresponde à capacidade balanceada recomendada.
                 </p>
 
-                <div className="border border-slate-900 mt-2 mb-3">
-                  <table className="w-full text-center border-collapse text-xs">
-                    <thead>
-                      <tr className="bg-slate-100 border-b border-slate-900 font-bold">
-                        <th className="py-1.5 px-3 border-r border-slate-900">POUSOS (A)</th>
-                        <th className="py-1.5 px-3 border-r border-slate-900">DECOLAGENS (D)</th>
-                        <th className="py-1.5 px-3 border-r border-slate-900">CAPACIDADE TOTAL (A + D)</th>
-                        <th className="py-1.5 px-3">REGIME / CONDICIONAMENTO OPERACIONAL</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-slate-400">
-                      {systemResult.paresOrdenados
-                        .filter((_, idx) => idx % 2 === 0 || systemResult.paresOrdenados[idx].isBalanced)
-                        .map((p, idx) => (
+                {formatoTabelaPares === 'horizontal' ? (
+                  /* TABELA HORIZONTAL - EXATAMENTE COMO NO PRINT DO USUÁRIO */
+                  <div className="border border-slate-900 my-2 overflow-x-auto print:overflow-visible">
+                    <table className="w-full border-collapse text-center table-fixed text-[9px] font-mono">
+                      <tbody>
+                        <tr className="bg-slate-100 border-b border-slate-900 font-bold">
+                          {systemResult.paresOrdenados.map((p, idx) => (
+                            <td
+                              key={idx}
+                              className={`py-1 border-r border-slate-400 text-emerald-800 ${
+                                p.isBalanced
+                                  ? 'bg-emerald-100 border-x-2 border-slate-900 font-extrabold text-[10px]'
+                                  : ''
+                              }`}
+                            >
+                              A
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="border-b border-slate-900 font-bold">
+                          {systemResult.paresOrdenados.map((p, idx) => (
+                            <td
+                              key={idx}
+                              className={`py-1.5 border-r border-slate-400 text-emerald-900 text-[10px] ${
+                                p.isBalanced
+                                  ? 'bg-emerald-50 border-x-2 border-slate-900 font-extrabold text-[11px] underline'
+                                  : ''
+                              }`}
+                            >
+                              {p.a}
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="border-b border-slate-900 font-bold">
+                          {systemResult.paresOrdenados.map((p, idx) => (
+                            <td
+                              key={idx}
+                              className={`py-1.5 border-r border-slate-400 text-amber-900 text-[10px] ${
+                                p.isBalanced
+                                  ? 'bg-amber-50 border-x-2 border-slate-900 font-extrabold text-[11px] underline'
+                                  : ''
+                              }`}
+                            >
+                              {p.d}
+                            </td>
+                          ))}
+                        </tr>
+                        <tr className="bg-slate-100 text-[9px] font-bold">
+                          {systemResult.paresOrdenados.map((p, idx) => (
+                            <td
+                              key={idx}
+                              className={`py-1 border-r border-slate-400 text-amber-800 ${
+                                p.isBalanced
+                                  ? 'bg-amber-100 border-x-2 border-slate-900 font-extrabold text-[10px]'
+                                  : ''
+                              }`}
+                            >
+                              D
+                            </td>
+                          ))}
+                        </tr>
+                      </tbody>
+                    </table>
+                  </div>
+                ) : (
+                  /* TABELA VERTICAL - LIMPA SEM A COLUNA REGIME (APENAS A, D, TOTAL) */
+                  <div className="border border-slate-900 my-2 max-w-md mx-auto">
+                    <table className="w-full text-center border-collapse text-xs">
+                      <thead>
+                        <tr className="bg-slate-100 border-b border-slate-900 font-bold">
+                          <th className="py-1.5 px-3 border-r border-slate-900">POUSOS (A)</th>
+                          <th className="py-1.5 px-3 border-r border-slate-900">DECOLAGENS (D)</th>
+                          <th className="py-1.5 px-3">CAPACIDADE TOTAL (A + D)</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-300 font-mono">
+                        {systemResult.paresOrdenados.map((p, idx) => (
                           <tr
                             key={idx}
                             className={
                               p.isBalanced
-                                ? 'bg-slate-200 font-bold'
+                                ? 'bg-slate-200 font-bold border-y-2 border-slate-900'
                                 : idx % 2 === 0
                                 ? 'bg-white'
                                 : 'bg-slate-50'
                             }
                           >
-                            <td className="py-1 px-3 border-r border-slate-900 font-bold text-slate-900">
+                            <td className="py-1 px-3 border-r border-slate-900 text-emerald-900 font-bold">
                               {p.a}
                             </td>
-                            <td className="py-1 px-3 border-r border-slate-900 font-bold text-slate-900">
+                            <td className="py-1 px-3 border-r border-slate-900 text-amber-900 font-bold">
                               {p.d}
                             </td>
-                            <td className="py-1 px-3 border-r border-slate-900 font-bold text-slate-900">
-                              {p.total} mov/h
-                            </td>
-                            <td className="py-1 px-3 text-[11px] text-slate-800">
-                              {p.isBalanced ? (
-                                <span className="font-bold text-emerald-900 bg-emerald-100 px-2 py-0.5 rounded border border-emerald-300">
-                                  ★ PONTO DE EQUILÍBRIO BALANCEADO (A = D)
-                                </span>
-                              ) : p.a > p.d ? (
-                                'Priorização de Chegadas (A > D)'
-                              ) : (
-                                'Priorização de Partidas (D > A)'
-                              )}
+                            <td className="py-1 px-3 font-bold text-slate-900">
+                              {p.total} mov/h {p.isBalanced ? '★' : ''}
                             </td>
                           </tr>
                         ))}
-                    </tbody>
-                  </table>
-                </div>
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </div>
             </div>
 
