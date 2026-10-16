@@ -7,6 +7,8 @@ import { PasswordModal } from './PasswordModal';
 import { ObservationModal } from './ObservationModal';
 import { ImportModal } from './ImportModal';
 import { TutorialModal } from './TutorialModal';
+import { MetodologiaModal } from './MetodologiaModal';
+import { Calculator } from 'lucide-react';
 import { mockFlights } from '../data';
 import { Flight, OperationalConfig } from '../types';
 import { auth, db } from '../lib/firebase';
@@ -57,6 +59,24 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
   const [showUserModal, setShowUserModal] = useState(false);
   const [showPasswordModal, setShowPasswordModal] = useState(false);
   const [showTutorialModal, setShowTutorialModal] = useState(false);
+  const [showMetodologiaModal, setShowMetodologiaModal] = useState(() => {
+    if (typeof window === 'undefined') return false;
+    return window.location.pathname.toLowerCase().startsWith('/beta');
+  });
+
+  // Detecção do Canal Beta (/beta, ?beta=1 ou persistência local)
+  const [isBetaChannel, setIsBetaChannel] = useState<boolean>(() => {
+    if (typeof window === 'undefined') return false;
+    const path = window.location.pathname.toLowerCase();
+    const query = window.location.search.toLowerCase();
+    const hash = window.location.hash.toLowerCase();
+    return (
+      path.includes('/beta') ||
+      query.includes('beta') ||
+      hash.includes('beta') ||
+      localStorage.getItem('app_channel') === 'beta'
+    );
+  });
   const [operationMode, setOperationMode] = useState<'BOTH' | 'DEP' | 'ARR'>('BOTH');
   const [mobileOpMode, setMobileOpMode] = useState<'DEP' | 'ARR'>('DEP');
 
@@ -474,6 +494,11 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           <span className="font-label-caps font-bold tracking-widest text-primary text-xs hidden md:inline lg:hidden">
             CAPACIDADE ATC
           </span>
+          {isBetaChannel && (
+            <span className="px-2 py-0.5 rounded text-[10px] font-bold font-data-mono tracking-widest bg-amber-500/20 text-amber-300 border border-amber-500/40 hidden sm:inline-flex items-center gap-1">
+              CANAL BETA
+            </span>
+          )}
 
           {/* Quick desktop/tablet mode switcher */}
           <div className="hidden md:flex items-center gap-1 bg-surface-container/60 p-0.5 rounded-lg border border-outline-variant/40">
@@ -648,6 +673,13 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           </div>
 
           <div className="mt-auto w-full px-1 space-y-2">
+            {isBetaChannel && (
+              <SidebarButton
+                icon={<Calculator size={18} className="text-amber-400" />}
+                label="METODOLOGIA"
+                onClick={() => setShowMetodologiaModal(true)}
+              />
+            )}
             <SidebarButton
               icon={<BookOpen size={18} />}
               label="TUTORIAL"
@@ -1273,6 +1305,39 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
                     </div>
                   </button>
 
+                  {isBetaChannel ? (
+                    <button
+                      onClick={() => { setShowMetodologiaModal(true); setShowSettingsModal(false); }}
+                      className="w-full p-3 bg-surface-container hover:bg-surface-container-high border border-amber-500/40 rounded-xl transition-colors flex items-center justify-between text-amber-300 cursor-pointer"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Calculator size={18} />
+                        <span className="font-label-caps text-xs font-bold">METODOLOGIA E CÁLCULOS</span>
+                      </div>
+                      <span className="text-[10px] bg-amber-500/20 text-amber-300 px-2 py-0.5 rounded font-bold font-data-mono border border-amber-500/30">
+                        BETA
+                      </span>
+                    </button>
+                  ) : (
+                    <button
+                      onClick={() => {
+                        window.history.pushState({}, '', '/beta');
+                        setIsBetaChannel(true);
+                        localStorage.setItem('app_channel', 'beta');
+                        setShowMetodologiaModal(true);
+                        setShowSettingsModal(false);
+                      }}
+                      className="w-full p-2.5 bg-surface-container/40 hover:bg-surface-container border border-outline-variant/60 rounded-xl transition-colors flex items-center justify-between text-on-surface-variant text-[11px] cursor-pointer"
+                      title="Ativar e acessar o canal de metodologia MCA 100-26"
+                    >
+                      <div className="flex items-center gap-2">
+                        <Calculator size={16} />
+                        <span className="font-label-caps">TESTAR METODOLOGIA (CANAL BETA)</span>
+                      </div>
+                      <span className="text-[10px] text-primary font-bold font-data-mono">/beta</span>
+                    </button>
+                  )}
+
                   <button
                     onClick={() => { setShowTutorialModal(true); setShowSettingsModal(false); }}
                     className="w-full p-3 bg-surface-container hover:bg-surface-container-high border border-outline-variant rounded-xl transition-colors flex items-center justify-between text-primary"
@@ -1790,6 +1855,14 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
       )}
       {showPasswordModal && (
         <PasswordModal onClose={() => setShowPasswordModal(false)} />
+      )}
+      {showMetodologiaModal && (
+        <MetodologiaModal
+          onClose={() => setShowMetodologiaModal(false)}
+          flights={flights}
+          currentAd={ad}
+          rwys={rwys}
+        />
       )}
       {showTutorialModal && (
         <TutorialModal onClose={() => setShowTutorialModal(false)} />
