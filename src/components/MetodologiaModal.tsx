@@ -1830,10 +1830,10 @@ export function MetodologiaModal({
                         return (
                           <tr key={w} className="hover:bg-surface-container-high/30">
                             <td className="py-2.5 px-3 font-bold text-left text-primary">{w}</td>
-                            <td className="py-2.5 px-3 bg-rose-500/10 text-rose-300 font-semibold">
+                            <td className="py-2.5 px-3 font-semibold text-on-surface">
                               {(mixVal * 100).toFixed(2)}%
                             </td>
-                            <td className="py-2 px-3 border-l border-outline-variant bg-rose-500/10">
+                            <td className="py-2 px-3 border-l border-outline-variant">
                               <EditableVar
                                 value={currentRwyParam.speedsArr[w]}
                                 autoValue={autoRunwayParams[currentRwyParam.id]?.speedsArr[w] ?? baseRwy.speedsArr[w]}
@@ -1845,7 +1845,7 @@ export function MetodologiaModal({
                                 step={1}
                               />
                             </td>
-                            <td className="py-2 px-3 border-l border-outline-variant bg-rose-500/10">
+                            <td className="py-2 px-3 border-l border-outline-variant">
                               <EditableVar
                                 value={currentRwyParam.topd[w]}
                                 autoValue={autoRunwayParams[currentRwyParam.id]?.topd[w] ?? baseRwy.topd[w]}
@@ -1857,7 +1857,7 @@ export function MetodologiaModal({
                                 step={0.5}
                               />
                             </td>
-                            <td className="py-2 px-3 bg-rose-500/10">
+                            <td className="py-2 px-3">
                               <EditableVar
                                 value={currentRwyParam.topp[w]}
                                 autoValue={autoRunwayParams[currentRwyParam.id]?.topp[w] ?? baseRwy.topp[w]}
@@ -2126,7 +2126,7 @@ export function MetodologiaModal({
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-emerald-400 text-lg">
                         α
                       </div>
-                      <div className="p-2 flex-1 bg-rose-500/10 text-rose-200 font-bold space-y-1">
+                      <div className="p-2 flex-1 bg-surface-container-high/40 text-on-surface font-bold space-y-1">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] text-on-surface-variant">α (segundos):</span>
                           <span className="text-xs font-bold text-emerald-300">{(activeRwyCalc.alphaMin * 60).toFixed(1)}s</span>
@@ -2181,7 +2181,6 @@ export function MetodologiaModal({
                       rows={WAKE_ORDER}
                       data={DEFAULT_TIJ_DEP}
                       format={val => val.toFixed(0)}
-                      cellClassName="bg-rose-500/10 text-rose-200"
                     />
                   </div>
 
@@ -2234,7 +2233,7 @@ export function MetodologiaModal({
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-amber-400 text-lg">
                         β
                       </div>
-                      <div className="p-2 flex-1 bg-rose-500/10 text-rose-200 font-bold space-y-1">
+                      <div className="p-2 flex-1 bg-surface-container-high/40 text-on-surface font-bold space-y-1">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] text-on-surface-variant">β (segundos):</span>
                           <span className="text-xs font-bold text-amber-300">{(activeRwyCalc.betaMin * 60).toFixed(1)}s</span>
