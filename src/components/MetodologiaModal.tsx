@@ -19,6 +19,7 @@ import {
   Filter,
   Eye,
   AlertTriangle,
+  Info,
   ArrowRight,
   ShieldAlert,
   CheckSquare,
@@ -39,6 +40,7 @@ import {
   WakeCategory,
   WakeMix,
   RunwayParam,
+  RunwayCalculationResult,
   ColetaRow,
   WAKE_ORDER,
   DEFAULT_SIJ,
@@ -69,73 +71,181 @@ interface MetodologiaModalProps {
 
 type TabType = 'COLETAS' | 'MIX_PU' | 'PISTAS' | 'CALCULOS_RWY' | 'SISTEMA_PARES' | 'OBRAS' | 'RESUMO';
 
+function convertFlightToColeta(f: Flight): ColetaRow {
+  const isArr = f.type === 'ARR';
+  const isDep = f.type === 'DEP';
+
+  let esteira: WakeCategory = 'M';
+  const w = (f.wakeTurbulence || '').toUpperCase().trim();
+  if (w === 'SUPER' || w === 'S' || w === 'J') esteira = 'SUPER';
+  else if (w === 'H' || w === 'HEAVY' || w === 'B' || w === 'C') esteira = 'H';
+  else if (w === 'L' || w === 'LIGHT' || w === 'E') esteira = 'L';
+  else esteira = 'M';
+
+  const runway = (f.runway || '').trim().toUpperCase().replace(/^RWY\s*/i, '');
+  const twy = isDep ? (f.taxiwayIn || f.taxiway) : (f.taxiwayOut || f.taxiway);
+
+  let toppSec: number | undefined;
+  let fafSec: number | undefined;
+  let faf1Sec: number | undefined;
+  let faf2Sec: number | undefined;
+  let omThrSec: number | undefined;
+
+  if (isArr) {
+    if (f.thrTime && f.pLivreTime && f.pLivreTime > f.thrTime) {
+      toppSec = Math.round((f.pLivreTime - f.thrTime) / 1000);
+    }
+    if (f.fafTime && f.thrTime && f.thrTime > f.fafTime) {
+      fafSec = Math.round((f.thrTime - f.fafTime) / 1000);
+    }
+    if (f.faf1Time && f.thrTime && f.thrTime > f.faf1Time) {
+      faf1Sec = Math.round((f.thrTime - f.faf1Time) / 1000);
+    }
+    if (f.faf2Time && f.thrTime && f.thrTime > f.faf2Time) {
+      faf2Sec = Math.round((f.thrTime - f.faf2Time) / 1000);
+    }
+    omThrSec = fafSec ?? faf1Sec ?? faf2Sec;
+  }
+
+  let ingressoSec: number | undefined;
+  let corridaSec: number | undefined;
+  let topdSec: number | undefined;
+
+  if (isDep) {
+    if (f.inicioTime && f.ingressoTime && f.ingressoTime > f.inicioTime) {
+      ingressoSec = Math.round((f.ingressoTime - f.inicioTime) / 1000);
+    }
+    const prevToCorrida = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
+    if (prevToCorrida && f.corridaTime && f.corridaTime > prevToCorrida) {
+      corridaSec = Math.round((f.corridaTime - prevToCorrida) / 1000);
+    }
+    if (f.ingressoTime && f.corridaTime && f.corridaTime > f.ingressoTime) {
+      const ing = f.inicioTime ? Math.round((f.ingressoTime - f.inicioTime) / 1000) : 0;
+      const cor = prevToCorrida ? Math.round((f.corridaTime - prevToCorrida) / 1000) : 0;
+      topdSec = ing + cor;
+    }
+  }
+
+  return {
+    id: f.id || `flt-${Date.now()}-${Math.random()}`,
+    matricula: f.callsign || 'N/A',
+    tipo: f.aircraft || 'A320',
+    esteira,
+    runway,
+    twy,
+    toppSec,
+    omThrSec,
+    fafSec,
+    faf1Sec,
+    faf2Sec,
+    topdSec,
+    ingressoSec,
+    corridaSec,
+    observacao: f.observacao,
+    regra: 'IFR'
+  };
+}
+
+function EmptyRunwayState({ onImport, onConfig }: { onImport: () => void; onConfig: () => void }) {
+  return (
+    <div className="p-12 text-center bg-surface-container border border-outline-variant rounded-xl space-y-4">
+      <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
+        <AlertTriangle size={28} />
+      </div>
+      <div>
+        <h3 className="text-base font-bold text-on-surface">Nenhuma cabeceira configurada ou detectada</h3>
+        <p className="text-xs text-on-surface-variant max-w-lg mx-auto mt-1 font-body-md">
+          Não há pistas registradas neste estudo. Para realizar os cálculos da metodologia sem valores artificiais, importe uma planilha de coletas ou cadastre as cabeceiras reais do aeródromo.
+        </p>
+      </div>
+      <div className="flex items-center justify-center gap-3 pt-2">
+        <button
+          onClick={onImport}
+          className="px-4 py-2 bg-primary text-on-primary rounded-lg text-xs font-label-caps font-bold flex items-center gap-2 hover:opacity-90 shadow-sm cursor-pointer"
+        >
+          <Upload size={14} /> Importar Planilha de Coletas
+        </button>
+        <button
+          onClick={onConfig}
+          className="px-4 py-2 bg-surface-container-high border border-outline-variant text-on-surface rounded-lg text-xs font-label-caps font-bold flex items-center gap-2 hover:bg-surface-container-highest transition-colors cursor-pointer"
+        >
+          <Plus size={14} /> Cadastrar Cabeceiras
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function MetodologiaModal({
   onClose,
   flights = [],
-  currentAd = 'SBFZ',
-  rwys = ['13', '31'],
+  currentAd = '',
+  rwys = [],
   fafs = []
 }: MetodologiaModalProps) {
   const [activeTab, setActiveTab] = useState<TabType>('COLETAS');
   const [isFullscreen, setIsFullscreen] = useState(false);
 
-  // Filtra apenas cabeceiras preenchidas e válidas (ignora vazios)
-  const initialValidRwys = (rwys || [])
-    .map(r => (typeof r === 'string' ? r.trim().toUpperCase() : ''))
-    .filter(r => r.length > 0);
+  // Coletas de dados locais (inicia a partir dos voos da sessão se existirem, ou vazia)
+  const [coletas, setColetas] = useState<ColetaRow[]>(() => {
+    if (flights && flights.length > 0) {
+      return flights.map(convertFlightToColeta);
+    }
+    return [];
+  });
+
+  // Filtra apenas cabeceiras preenchidas e válidas (das props rwys ou detectadas dos voos)
+  const initialValidRwys = useMemo(() => {
+    const fromProps = (rwys || [])
+      .map(r => (typeof r === 'string' ? r.trim().toUpperCase() : ''))
+      .filter(r => r.length > 0);
+    if (fromProps.length > 0) return fromProps;
+
+    const fromFlights = new Set<string>();
+    (flights || []).forEach(f => {
+      const r = (f.runway || '').trim().toUpperCase().replace(/^RWY\s*/i, '');
+      if (r) fromFlights.add(r);
+    });
+    return Array.from(fromFlights);
+  }, [rwys, flights]);
 
   const [selectedRwyId, setSelectedRwyId] = useState<string>(() => {
-    if (initialValidRwys.length > 0) return initialValidRwys[0].replace(/\D/g, '') || initialValidRwys[0];
-    return '07';
+    if (initialValidRwys.length > 0) {
+      return initialValidRwys[0].replace(/^RWY\s*/i, '') || initialValidRwys[0];
+    }
+    return '';
   });
 
   // --- DADOS DO AERÓDROMO E CABECEIRAS (CUSTOMIZÁVEIS) ---
-  const [icao, setIcao] = useState<string>(currentAd || 'SBFZ');
+  const [icao, setIcao] = useState<string>(currentAd || '');
   const [nomeAeroporto, setNomeAeroporto] = useState<string>(
-    getAdFullName(currentAd || 'SBFZ')
+    currentAd ? getAdFullName(currentAd) : ''
   );
-  const [sistemaPistas, setSistemaPistas] = useState<string>(
-    initialValidRwys.length >= 2 ? initialValidRwys.join('/') :
-    initialValidRwys.length === 1 ? initialValidRwys[0] : '07/25'
-  );
+  const [sistemaPistas, setSistemaPistas] = useState<string>(() => {
+    if (initialValidRwys.length >= 2) return initialValidRwys.join('/');
+    if (initialValidRwys.length === 1) return initialValidRwys[0];
+    return '';
+  });
 
-  // Lista dinâmica de pistas do estudo (customizável ou importada, tudo zerado se não houver dados)
+  // Lista dinâmica de pistas do estudo (apenas pistas reais detectadas; sem mock de Belém 07/25)
   const [studyRunways, setStudyRunways] = useState<RunwayParam[]>(() => {
     if (initialValidRwys.length > 0) {
       const puEach = 1 / initialValidRwys.length;
-      return initialValidRwys.map(rwyName => ({
-        id: rwyName.replace(/^RWY\s*/i, ''),
-        name: rwyName.startsWith('RWY') ? rwyName : `RWY ${rwyName}`,
-        pu: puEach,
-        cNm: 5,
-        speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
-        speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
-        topp: { SUPER: 0, H: 0, M: 0, L: 0 },
-        topd: { SUPER: 0, H: 0, M: 0, L: 0 }
-      }));
+      return initialValidRwys.map(rwyName => {
+        const cleanId = rwyName.replace(/^RWY\s*/i, '');
+        return {
+          id: cleanId,
+          name: cleanId.startsWith('RWY') ? cleanId : `RWY ${cleanId}`,
+          pu: puEach,
+          cNm: 5,
+          speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+          speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topd: { SUPER: 0, H: 0, M: 0, L: 0 }
+        };
+      });
     }
-    return [
-      {
-        id: '07',
-        name: 'RWY 07',
-        pu: 0.5,
-        cNm: 5,
-        speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
-        speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
-        topp: { SUPER: 0, H: 0, M: 0, L: 0 },
-        topd: { SUPER: 0, H: 0, M: 0, L: 0 }
-      },
-      {
-        id: '25',
-        name: 'RWY 25',
-        pu: 0.5,
-        cNm: 5,
-        speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
-        speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
-        topp: { SUPER: 0, H: 0, M: 0, L: 0 },
-        topd: { SUPER: 0, H: 0, M: 0, L: 0 }
-      }
-    ];
+    return [];
   });
 
   // Modal para customizar aeródromo e cabeceiras
@@ -182,8 +292,6 @@ export function MetodologiaModal({
     return 5.0;
   }, [fafConfigs, selectedFaf]);
 
-  // Coletas de dados locais (inicia vazia, sem dados de SBSP pré-carregados)
-  const [coletas, setColetas] = useState<ColetaRow[]>([]);
 
   // --- FILTROS DE ESTUDO OPERACIONAL (Fechamento de Pista, TWY, Proibição de Esteira) ---
   const [filterActiveRwys, setFilterActiveRwys] = useState<Record<string, boolean>>({});
@@ -210,7 +318,7 @@ export function MetodologiaModal({
     distanciaArrMetros: 200,
     distanciaDepMetros: 200,
     taxiSpeedKt: 20,
-    referenceRwyId: (initialValidRwys.length > 0) ? (initialValidRwys[0].replace(/^RWY\s*/i, '') || initialValidRwys[0]) : '07',
+    referenceRwyId: (initialValidRwys.length > 0) ? (initialValidRwys[0].replace(/^RWY\s*/i, '') || initialValidRwys[0]) : '',
     runwayDisplacements: {}
   }));
 
@@ -413,16 +521,6 @@ export function MetodologiaModal({
               spd[w] = computedSpeed;
             }
           }
-        } else if (rwyColetas.length > 0) {
-          // Apenas se houver coletas cadastradas nesta cabeceira, usa o tempo padrão do FAF ativo para esteiras sem voo
-          const cfg = fafConfigs[selectedFaf];
-          if (cfg && typeof cfg.tempoSec === 'number' && cfg.tempoSec > 0) {
-            avgTfinal[w] = cfg.tempoSec;
-            const computedSpeed = Math.round((effDist * 3600) / cfg.tempoSec);
-            if (computedSpeed > 30 && computedSpeed < 350) {
-              spd[w] = computedSpeed;
-            }
-          }
         }
 
         if (arrTopps.length > 0) {
@@ -495,17 +593,9 @@ export function MetodologiaModal({
     });
   }, [studyRunways, manualOverrides, filterActiveRwys, activeFafDistNm, autoRunwayParams]);
 
-  // Seletor de cabeceira atual
-  const currentRwyParam = effectiveRunways.find(r => r.id === selectedRwyId) || effectiveRunways[0] || {
-    id: '03',
-    name: 'RWY 03',
-    pu: 1,
-    cNm: 3.1,
-    speedsArr: { SUPER: 0, H: 0, M: 62, L: 83 },
-    speedsDep: { SUPER: 0, H: 0, M: 70, L: 75 },
-    topp: { SUPER: 0, H: 0, M: 53.13, L: 32 },
-    topd: { SUPER: 0, H: 0, M: 74.03, L: 48.39 }
-  };
+  // Seletor de cabeceira atual (sem fallback artificial fixo de Jacarepaguá)
+  const currentRwyParam: RunwayParam | undefined =
+    effectiveRunways.find(r => r.id === selectedRwyId) || effectiveRunways[0];
 
   // Cálculos base automáticos (sem overrides) para referência e restauração
   const baseRunwaysCalculations = useMemo(() => {
@@ -524,7 +614,7 @@ export function MetodologiaModal({
     });
   }, [studyRunways, autoRunwayParams, autoMix]);
 
-  const baseActiveRwyCalc = useMemo(() => {
+  const baseActiveRwyCalc: RunwayCalculationResult | undefined = useMemo(() => {
     return baseRunwaysCalculations.find(c => c.runwayId === selectedRwyId) || baseRunwaysCalculations[0];
   }, [baseRunwaysCalculations, selectedRwyId]);
 
@@ -660,8 +750,11 @@ export function MetodologiaModal({
   }, [effectiveRunways, effectiveMix, manualOverrides]);
 
   // Resultado da pista selecionada
-  const activeRwyCalc = useMemo(() => {
-    return runwaysCalculations.find(c => c.runwayId === selectedRwyId) || runwaysCalculations[0] || calculateRunway(currentRwyParam, effectiveMix);
+  const activeRwyCalc: RunwayCalculationResult | undefined = useMemo(() => {
+    if (!currentRwyParam) return undefined;
+    return runwaysCalculations.find(c => c.runwayId === selectedRwyId) ||
+      runwaysCalculations[0] ||
+      calculateRunway(currentRwyParam, effectiveMix);
   }, [runwaysCalculations, selectedRwyId, currentRwyParam, effectiveMix]);
 
   // 4. EXECUTA OS CÁLCULOS DO SISTEMA GLOBAL & PARES ORDENADOS COM OVERRIDES
@@ -720,11 +813,11 @@ export function MetodologiaModal({
       id: newId,
       name: `RWY ${newId}`,
       pu: assignedPu,
-      cNm: 5,
-      speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
-      speedsDep: { SUPER: 0, H: 155, M: 150, L: 120 },
-      topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-      topd: { SUPER: 0, H: 90, M: 80, L: 75 }
+      cNm: activeFafDistNm || 5,
+      speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+      speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+      topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+      topd: { SUPER: 0, H: 0, M: 0, L: 0 }
     };
 
     setStudyRunways([...updatedRunways, newRwy]);
@@ -767,9 +860,9 @@ export function MetodologiaModal({
       .map(r => (typeof r === 'string' ? r.trim().toUpperCase() : ''))
       .filter(r => r.length > 0);
 
-    const activeIcao = currentAd || 'SBFZ';
+    const activeIcao = currentAd || icao || '';
     setIcao(activeIcao);
-    setNomeAeroporto(getAdFullName(activeIcao));
+    setNomeAeroporto(activeIcao ? getAdFullName(activeIcao) : '');
 
     if (fafs && fafs.length > 0) {
       const faf2Dist = fafs[0] ? parseFloat(fafs[0].replace(/[^0-9.]/g, '')) || '' : '';
@@ -785,16 +878,19 @@ export function MetodologiaModal({
     if (validRwys.length > 0) {
       setSistemaPistas(validRwys.join('/'));
       const puEach = 1 / validRwys.length;
-      const created: RunwayParam[] = validRwys.map(rName => ({
-        id: rName.replace(/^RWY\s*/i, ''),
-        name: rName.startsWith('RWY') ? rName : `RWY ${rName}`,
-        pu: puEach,
-        cNm: activeFafDistNm || 5,
-        speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
-        speedsDep: { SUPER: 0, H: 155, M: 150, L: 120 },
-        topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-        topd: { SUPER: 0, H: 90, M: 80, L: 75 }
-      }));
+      const created: RunwayParam[] = validRwys.map(rName => {
+        const cleanId = rName.replace(/^RWY\s*/i, '');
+        return {
+          id: cleanId,
+          name: cleanId.startsWith('RWY') ? cleanId : `RWY ${cleanId}`,
+          pu: puEach,
+          cNm: activeFafDistNm || 5,
+          speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+          speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topd: { SUPER: 0, H: 0, M: 0, L: 0 }
+        };
+      });
       setStudyRunways(created);
       setSelectedRwyId(created[0].id);
     }
@@ -921,31 +1017,33 @@ export function MetodologiaModal({
       }
 
       // Atualiza pistas com base exclusiva nas pistas detectadas na planilha importada
-      if (result.detectedRwys.length > 0) {
-        const cleanDetectedRwys = result.detectedRwys
-          .map(r => r.trim().toUpperCase().replace(/^RWY\s*/i, ''))
-          .filter(r => r.length > 0);
+      const rowsRwys = Array.from(new Set(
+        result.rows.map(r => (r.runway || '').trim().toUpperCase().replace(/^RWY\s*/i, '')).filter(Boolean)
+      ));
+      const detectedRunwaysList = result.detectedRwys.length > 0 ? result.detectedRwys : rowsRwys;
+      const cleanDetectedRwys = detectedRunwaysList
+        .map(r => r.trim().toUpperCase().replace(/^RWY\s*/i, ''))
+        .filter(r => r.length > 0);
 
-        if (cleanDetectedRwys.length > 0) {
-          const puEach = 1 / cleanDetectedRwys.length;
-          const updatedRunways: RunwayParam[] = cleanDetectedRwys.map(rwyId => ({
-            id: rwyId,
-            name: `RWY ${rwyId}`,
-            pu: puEach,
-            cNm: 5,
-            speedsArr: { SUPER: 0, H: 140, M: 140, L: 115 },
-            speedsDep: { SUPER: 0, H: 155, M: 150, L: 120 },
-            topp: { SUPER: 0, H: 60, M: 45, L: 45 },
-            topd: { SUPER: 0, H: 90, M: 80, L: 75 }
-          }));
-          setStudyRunways(updatedRunways);
-          setSelectedRwyId(updatedRunways[0].id);
-          setSistemaPistas(cleanDetectedRwys.join('/'));
-        }
+      if (cleanDetectedRwys.length > 0) {
+        const puEach = 1 / cleanDetectedRwys.length;
+        const updatedRunways: RunwayParam[] = cleanDetectedRwys.map(rwyId => ({
+          id: rwyId,
+          name: `RWY ${rwyId}`,
+          pu: puEach,
+          cNm: activeFafDistNm || 5,
+          speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+          speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topd: { SUPER: 0, H: 0, M: 0, L: 0 }
+        }));
+        setStudyRunways(updatedRunways);
+        setSelectedRwyId(updatedRunways[0].id);
+        setSistemaPistas(cleanDetectedRwys.join('/'));
       }
 
       setActiveTab('COLETAS');
-      alert(`Importação concluída com sucesso!\n${result.rows.length} registros carregados.\nPistas identificadas: ${result.detectedRwys.join(', ') || 'Nenhuma nova'}`);
+      alert(`Importação concluída com sucesso!\n${result.rows.length} registros carregados.\nPistas identificadas: ${cleanDetectedRwys.join(', ') || 'Nenhuma identificada (necessário cadastrar)'}`);
     } catch (err: any) {
       console.error(err);
       alert(`Erro ao ler planilha: ${err.message || 'Formato não suportado'}`);
@@ -954,6 +1052,38 @@ export function MetodologiaModal({
       if (fileInputRef.current) fileInputRef.current.value = '';
     }
   };
+
+  // Sincroniza selectedRwyId quando pistas estão disponíveis mas nenhum ID foi selecionado
+  useEffect(() => {
+    if (!selectedRwyId && effectiveRunways.length > 0) {
+      setSelectedRwyId(effectiveRunways[0].id);
+    }
+  }, [selectedRwyId, effectiveRunways]);
+
+  // Se houver coletas locais ou importadas mas nenhuma pista em studyRunways, detecta pistas reais das coletas
+  useEffect(() => {
+    if (studyRunways.length === 0 && coletas.length > 0) {
+      const detected = Array.from(new Set(
+        coletas.map(c => (c.runway || '').trim().toUpperCase().replace(/^RWY\s*/i, '')).filter(Boolean)
+      ));
+      if (detected.length > 0) {
+        const puEach = 1 / detected.length;
+        const created: RunwayParam[] = detected.map(rwyId => ({
+          id: rwyId,
+          name: `RWY ${rwyId}`,
+          pu: puEach,
+          cNm: activeFafDistNm || 5,
+          speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 },
+          speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topp: { SUPER: 0, H: 0, M: 0, L: 0 },
+          topd: { SUPER: 0, H: 0, M: 0, L: 0 }
+        }));
+        setStudyRunways(created);
+        setSelectedRwyId(created[0].id);
+        setSistemaPistas(detected.join('/'));
+      }
+    }
+  }, [coletas, studyRunways.length, activeFafDistNm]);
 
   // Exportar XLSX
   const handleExportXlsx = () => {
@@ -1113,30 +1243,47 @@ export function MetodologiaModal({
             onClick={() => setActiveTab('CALCULOS_RWY')}
             icon={<Sliders size={15} />}
             label="CÁLCULO POR CABECEIRA"
-            badge={`α=${activeRwyCalc.alphaMin.toFixed(2)}m`}
+            badge={activeRwyCalc ? `α=${activeRwyCalc.alphaMin.toFixed(2)}m` : '-'}
           />
           <TabButton
             active={activeTab === 'SISTEMA_PARES'}
             onClick={() => setActiveTab('SISTEMA_PARES')}
             icon={<TrendingUp size={15} />}
             label="ALFA/BETA E SISTEMA"
-            badge={`CSP=${systemResult.cspBalanceada}`}
+            badge={runwaysCalculations.length > 0 ? `CSP=${systemResult.cspBalanceada}` : '-'}
           />
           <TabButton
             active={activeTab === 'OBRAS'}
             onClick={() => setActiveTab('OBRAS')}
             icon={<Construction size={15} className="text-amber-400" />}
             label="REDUÇÃO DEVIDO A OBRAS"
-            badge={`ΔCSP=-${obrasResult.perdaCapacidadeTotal}`}
+            badge={runwaysCalculations.length > 0 ? `ΔCSP=-${obrasResult.perdaCapacidadeTotal}` : '-'}
           />
           <TabButton
             active={activeTab === 'RESUMO'}
             onClick={() => setActiveTab('RESUMO')}
             icon={<BarChart3 size={15} />}
             label="RESUMO GERAL"
-            badge={`80%=${systemResult.csp80Percent.toFixed(0)}`}
+            badge={runwaysCalculations.length > 0 ? `80%=${systemResult.csp80Percent.toFixed(0)}` : '-'}
           />
         </nav>
+
+        {effectiveRunways.length === 0 && (
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2.5 flex items-center justify-between text-xs font-data-mono text-amber-200 shrink-0">
+            <div className="flex items-center gap-2">
+              <AlertTriangle size={15} className="text-amber-400 shrink-0" />
+              <span>
+                <strong>Atenção: Nenhuma cabeceira configurada ou detectada.</strong> Importe uma planilha de coletas ou use &quot;Configurar Aeródromo e Pistas&quot; para cadastrar as pistas reais. Nenhum dado fictício é injetado.
+              </span>
+            </div>
+            <button
+              onClick={() => setShowConfigModal(true)}
+              className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 rounded border border-amber-500/40 text-[11px] font-bold cursor-pointer"
+            >
+              Configurar Pistas
+            </button>
+          </div>
+        )}
 
         {/* BANNER DE INSTRUÇÕES DE EDIÇÃO INDIVIDUAL E RESET POR CLIQUE DIREITO */}
         <div className="bg-amber-100/90 dark:bg-amber-500/10 border-b border-amber-300 dark:border-amber-500/25 px-4 py-2 flex items-center justify-between text-xs font-data-mono text-amber-950 dark:text-amber-200 shrink-0">
@@ -1749,6 +1896,12 @@ export function MetodologiaModal({
           )}
 
           {activeTab === 'PISTAS' && (
+            (!currentRwyParam || !activeRwyCalc) ? (
+              <EmptyRunwayState
+                onImport={() => fileInputRef.current?.click()}
+                onConfig={() => setShowConfigModal(true)}
+              />
+            ) : (
             <div className="space-y-6">
               <MetodologiaHelpCard tabKey="PISTAS" />
               {/* Seletor de Pista */}
@@ -2020,9 +2173,16 @@ export function MetodologiaModal({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {activeTab === 'CALCULOS_RWY' && (
+            (!currentRwyParam || !activeRwyCalc) ? (
+              <EmptyRunwayState
+                onImport={() => fileInputRef.current?.click()}
+                onConfig={() => setShowConfigModal(true)}
+              />
+            ) : (
             <div className="space-y-6">
               <MetodologiaHelpCard tabKey="CALCULOS_RWY" />
               {/* Seletor de Pista */}
@@ -2280,9 +2440,16 @@ export function MetodologiaModal({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {activeTab === 'SISTEMA_PARES' && (
+            (runwaysCalculations.length === 0 || !activeRwyCalc) ? (
+              <EmptyRunwayState
+                onImport={() => fileInputRef.current?.click()}
+                onConfig={() => setShowConfigModal(true)}
+              />
+            ) : (
             <div className="space-y-6">
               <MetodologiaHelpCard tabKey="SISTEMA_PARES" />
               {/* Seletor de Cabeceira para Análise 2A1D */}
@@ -2591,9 +2758,16 @@ export function MetodologiaModal({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {activeTab === 'OBRAS' && (
+            runwaysCalculations.length === 0 ? (
+              <EmptyRunwayState
+                onImport={() => fileInputRef.current?.click()}
+                onConfig={() => setShowConfigModal(true)}
+              />
+            ) : (
             <div className="space-y-6">
               <MetodologiaHelpCard tabKey="OBRAS" />
               <div className="bg-surface-container border border-amber-500/40 p-5 rounded-xl shadow-sm space-y-4">
@@ -2865,9 +3039,16 @@ export function MetodologiaModal({
                 </div>
               </div>
             </div>
+            )
           )}
 
           {activeTab === 'RESUMO' && (
+            runwaysCalculations.length === 0 ? (
+              <EmptyRunwayState
+                onImport={() => fileInputRef.current?.click()}
+                onConfig={() => setShowConfigModal(true)}
+              />
+            ) : (
             <div className="space-y-6">
               <MetodologiaHelpCard tabKey="RESUMO" />
               <div className="bg-surface-container border border-outline-variant p-4 rounded-xl flex items-center justify-between">
@@ -2945,6 +3126,7 @@ export function MetodologiaModal({
                 </div>
               </div>
             </div>
+            )
           )}
 
         </div>

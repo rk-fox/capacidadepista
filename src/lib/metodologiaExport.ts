@@ -50,9 +50,9 @@ export const DEFAULT_PARECER_METADATA: ParecerMetadata = {
   data: new Date().toLocaleDateString('pt-BR'),
   emitente: 'Subdivisão Estratégica',
   solicitante: 'CGNA',
-  icao: 'SBBE',
-  nomeAeroporto: 'Aeroporto Internacional Val-de-Cans – Belém',
-  sistemaPistas: '07/25',
+  icao: '',
+  nomeAeroporto: '',
+  sistemaPistas: '',
   periodoAnalise: 'Período de coleta operacional recente',
   elaboradores: [
     {
@@ -507,7 +507,7 @@ export async function parseColetasFile(file: File): Promise<{
             matricula,
             tipo,
             esteira,
-            runway: runway || '07',
+            runway: runway || '',
             twy,
             toppSec,
             omThrSec,
