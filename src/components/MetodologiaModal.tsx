@@ -263,6 +263,7 @@ export function MetodologiaModal({
 
   // Modal para customizar aeródromo e cabeceiras
   const [showConfigModal, setShowConfigModal] = useState(false);
+  const [cfgTab, setCfgTab] = useState<'AD' | 'RWY' | 'FAF'>('AD');
   const [newRwyName, setNewRwyName] = useState('');
   const [newRwyPu, setNewRwyPu] = useState('');
 
@@ -939,8 +940,11 @@ export function MetodologiaModal({
   // Dividir PU igualmente entre todas as cabeceiras ativas
   const handleDividePuEqually = () => {
     if (studyRunways.length === 0) return;
-    const equalPu = 1 / studyRunways.length;
-    setStudyRunways(prev => prev.map(r => ({ ...r, pu: equalPu })));
+    // Pistas independentes: divide dentro de cada pista física; senão, entre todas as cabeceiras
+    const grupo = (id: string) => (modoSistema === 'INDEPENDENTES' ? (pistaDe[id] || id) : '*');
+    const tam: Record<string, number> = {};
+    studyRunways.forEach(r => { tam[grupo(r.id)] = (tam[grupo(r.id)] || 0) + 1; });
+    setStudyRunways(prev => prev.map(r => ({ ...r, pu: 1 / tam[grupo(r.id)] })));
   };
 
   // Remover cabeceira
@@ -3650,375 +3654,330 @@ export function MetodologiaModal({
       </div>
 
       {/* MODAL DE CUSTOMIZAÇÃO DO AERÓDROMO E CABECEIRAS */}
-      {showConfigModal && (
-        <div className="fixed inset-0 z-60 bg-black/80 flex items-center justify-center p-4">
-          <div className="bg-surface border border-outline-variant rounded-2xl w-full max-w-xl p-6 shadow-2xl space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-outline-variant">
-              <h3 className="font-label-caps text-base font-bold text-primary flex items-center gap-2">
-                <Settings size={18} />
-                CUSTOMIZAR AERÓDROMO E CABECEIRAS DO ESTUDO
-              </h3>
-              <button
-                onClick={() => setShowConfigModal(false)}
-                className="p-1 hover:bg-surface-container-high rounded text-on-surface-variant cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs font-data-mono">
-              <div className="grid grid-cols-3 gap-3">
+      {showConfigModal && (() => {
+        // Somas de PU: por pista física (pistas independentes) ou do aeródromo todo
+        const grupos = Array.from(new Set(studyRunways.map(r => pistaDe[r.id] || r.id)));
+        const porPista = modoSistema === 'INDEPENDENTES' && grupos.length > 1;
+        const somaDe = (g?: string) => studyRunways
+          .filter(r => g === undefined || (pistaDe[r.id] || r.id) === g)
+          .reduce((sum, r) => sum + r.pu * 100, 0);
+        const somas = porPista ? grupos.map(g => ({ g, v: somaDe(g) })) : [{ g: 'Total', v: somaDe() }];
+        const puOk = somas.every(s => Math.abs(s.v - 100) < 0.1);
+        const cfgTabs: Array<{ key: 'AD' | 'RWY' | 'FAF'; label: string; icon: React.ReactNode; alerta?: boolean }> = [
+          { key: 'AD', label: 'Aeródromo', icon: <Settings size={14} /> },
+          { key: 'RWY', label: 'Cabeceiras e PU', icon: <Layers size={14} />, alerta: !puOk },
+          { key: 'FAF', label: 'Aproximação final', icon: <MapPin size={14} /> }
+        ];
+        const inputCls = 'px-2.5 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest text-on-surface font-data-mono text-xs focus:outline-none focus:ring-2 focus:ring-primary/40';
+        const labelCls = 'font-label-caps text-[11px] font-bold text-on-surface-variant block mb-1';
+        return (
+          <div className="fixed inset-0 z-60 bg-black/70 flex items-center justify-center p-4" onClick={() => setShowConfigModal(false)}>
+            <div
+              className="bg-surface border border-outline-variant rounded-2xl w-full max-w-2xl shadow-2xl flex flex-col max-h-[90vh]"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Cabeçalho */}
+              <div className="flex items-center justify-between px-6 pt-5 pb-3">
                 <div>
-                  <label className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                    CÓDIGO ICAO:
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={4}
-                    value={icao}
-                    onChange={e => setIcao(e.target.value.toUpperCase())}
-                    className="w-full px-3 py-2 font-bold text-base rounded border border-outline-variant bg-surface-container text-primary"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                    NOME DO AEROPORTO:
-                  </label>
-                  <input
-                    type="text"
-                    value={nomeAeroporto}
-                    onChange={e => setNomeAeroporto(e.target.value)}
-                    className="w-full px-3 py-2 rounded border border-outline-variant bg-surface-container text-on-surface"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                  DESIGNAÇÃO DO SISTEMA DE PISTAS (ex: 07/25, 17R/35L):
-                </label>
-                <input
-                  type="text"
-                  value={sistemaPistas}
-                  onChange={e => setSistemaPistas(e.target.value)}
-                  className="w-full px-3 py-2 rounded border border-outline-variant bg-surface-container text-on-surface"
-                />
-              </div>
-
-              {/* Gerenciador de Cabeceiras */}
-              <div className="pt-2 border-t border-outline-variant">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-label-caps text-xs font-bold text-primary">
-                    CABECEIRAS ATIVAS E UTILIZAÇÃO (PU):
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleDividePuEqually}
-                    className="text-[11px] font-label-caps font-bold text-amber-500 hover:text-amber-800 dark:hover:text-amber-400 underline cursor-pointer"
-                    title="Distribui o PU igualmente entre todas as cabeceiras ativas"
-                  >
-                    Dividir Igualmente
-                  </button>
-                </div>
-
-                <div className="space-y-2 max-h-[160px] overflow-y-auto pr-1">
-                  {studyRunways.map(rwy => (
-                    <div
-                      key={rwy.id}
-                      className="flex items-center justify-between gap-3 p-2 bg-surface-container-lowest border border-outline-variant rounded-lg"
-                    >
-                      <span className="font-bold text-primary shrink-0">{rwy.name}</span>
-                      <div className="flex items-center gap-1.5 ml-auto">
-                        <span className="text-[11px] text-on-surface-variant font-data-mono">PISTA:</span>
-                        <input
-                          type="text"
-                          value={pistaManual[rwy.id] ?? ''}
-                          placeholder={pistaDe[rwy.id]}
-                          onChange={e => setPistaManual(prev => ({ ...prev, [rwy.id]: e.target.value.toUpperCase() }))}
-                          className="w-20 px-2 py-1 font-data-mono text-xs font-bold rounded border border-outline-variant bg-surface-container text-primary"
-                          title="Pista física da cabeceira (cabeceiras com o mesmo nome são ponderadas juntas pelo PU)"
-                        />
-                        <span className="text-[11px] text-on-surface-variant font-data-mono">PU:</span>
-                        <input
-                          type="number"
-                          step={0.1}
-                          min={0}
-                          max={100}
-                          value={Number((rwy.pu * 100).toFixed(2))}
-                          onChange={e => handleUpdateRunwayPu(rwy.id, parseFloat(e.target.value) || 0)}
-                          className="w-20 px-2 py-1 font-data-mono text-xs font-bold text-right rounded border border-outline-variant bg-surface-container text-primary"
-                        />
-                        <span className="text-xs text-on-surface-variant font-data-mono">%</span>
-                      </div>
-                      <button
-                        onClick={() => handleRemoveRunway(rwy.id)}
-                        className="p-1 hover:bg-rose-500/20 text-rose-700 dark:text-rose-400 rounded cursor-pointer shrink-0"
-                        title="Remover cabeceira"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Soma total do PU */}
-                {(() => {
-                  // Com pistas independentes, o PU deve somar 100% dentro de cada pista
-                  const grupos = Array.from(new Set(studyRunways.map(r => pistaDe[r.id] || r.id)));
-                  const porPista = modoSistema === 'INDEPENDENTES' && grupos.length > 1;
-                  const somas = grupos.map(g => studyRunways.filter(r => (pistaDe[r.id] || r.id) === g).reduce((sum, r) => sum + r.pu * 100, 0));
-                  const totalPuPct = porPista ? Math.min(...somas.map(v => (Math.abs(v - 100) < 0.1 ? 100 : v))) : studyRunways.reduce((sum, r) => sum + r.pu * 100, 0);
-                  const is100 = porPista ? somas.every(v => Math.abs(v - 100) < 0.1) : Math.abs(totalPuPct - 100) < 0.1;
-                  return (
-                    <div className="flex items-center justify-between text-[11px] font-data-mono px-1 pt-1.5 text-on-surface-variant">
-                      <span>{porPista ? `Total dos PUs por pista (${grupos.map((g, i) => `${g}: ${somas[i].toFixed(0)}%`).join(' · ')}):` : 'Total dos PUs:'}</span>
-                      <span className={`font-bold ${is100 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-800 dark:text-amber-400'}`}>
-                        {porPista ? '' : `${totalPuPct.toFixed(1)}% `}{is100 ? '✓' : porPista ? '(cada pista deve somar 100%)' : '(deve somar 100%)'}
-                      </span>
-                    </div>
-                  );
-                })()}
-
-                <div className="flex items-center gap-2 mt-3">
-                  <input
-                    type="text"
-                    placeholder="Nova cabeceira (ex: 07, 25, 09L)..."
-                    value={newRwyName}
-                    onChange={e => setNewRwyName(e.target.value)}
-                    className="flex-1 px-3 py-1.5 rounded border border-outline-variant bg-surface-container text-xs"
-                  />
-                  <div className="flex items-center gap-1 shrink-0">
-                    <input
-                      type="number"
-                      step={0.1}
-                      min={0}
-                      max={100}
-                      placeholder="PU %"
-                      value={newRwyPu}
-                      onChange={e => setNewRwyPu(e.target.value)}
-                      className="w-16 px-2 py-1.5 font-data-mono text-xs rounded border border-outline-variant bg-surface-container text-right"
-                    />
-                    <span className="text-xs text-on-surface-variant font-data-mono">%</span>
-                  </div>
-                  <button
-                    onClick={handleAddRunway}
-                    className="px-3 py-1.5 bg-primary text-on-primary rounded text-xs font-label-caps font-bold cursor-pointer shrink-0"
-                  >
-                    + ADICIONAR
-                  </button>
-                </div>
-              </div>
-
-              {/* CONFIGURAÇÃO DO MIX DE AERONAVES (BASELINE) */}
-              <div className="pt-3 border-t border-outline-variant space-y-2">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div>
-                    <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-1.5">
-                      <Layers size={14} className="text-primary" />
-                      MIX DE AERONAVES BASELINE / PADRÃO (%):
-                    </span>
-                    <p className="text-[10px] text-on-surface-variant font-data-mono mt-0.5">
-                      Defina a proporção padrão (%) das 4 esteiras para estudos sem coletas. Ao importar uma planilha, o mix é calculado automaticamente.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setConfiguredBaselineMix({ super: 0, h: 0, m: 0, l: 0 })}
-                      className="px-2 py-0.5 text-[10px] font-data-mono text-on-surface-variant hover:text-error hover:bg-surface-container rounded border border-outline-variant transition-colors cursor-pointer"
-                      title="Zerar todos os valores do mix"
-                    >
-                      Zerar Mix
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfiguredBaselineMix({ super: 0, h: 0, m: 0.70, l: 0.30 })}
-                      className="px-2 py-0.5 text-[10px] font-data-mono text-primary hover:bg-surface-container rounded border border-primary/30 transition-colors cursor-pointer"
-                      title="Preencher padrão aviação comercial (70% M / 30% L)"
-                    >
-                      Comercial (70/30)
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {(['super', 'h', 'm', 'l'] as const).map(wKey => {
-                    const label = wKey.toUpperCase();
-                    const valPct = Number((configuredBaselineMix[wKey] * 100).toFixed(2));
-                    return (
-                      <div key={wKey} className="p-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest flex items-center justify-between gap-1">
-                        <span className="font-bold text-xs text-primary">{label}:</span>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            step={0.1}
-                            min={0}
-                            max={100}
-                            value={valPct}
-                            onChange={e => {
-                              const parsed = parseFloat(e.target.value) || 0;
-                              setConfiguredBaselineMix(prev => ({
-                                ...prev,
-                                [wKey]: parsed / 100
-                              }));
-                            }}
-                            className="w-16 px-1.5 py-0.5 text-right font-data-mono font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
-                          />
-                          <span className="text-xs text-on-surface-variant font-data-mono">%</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Totalizador do Mix */}
-                {(() => {
-                  const totalPct = (configuredBaselineMix.super + configuredBaselineMix.h + configuredBaselineMix.m + configuredBaselineMix.l) * 100;
-                  const is100 = Math.abs(totalPct - 100) < 0.1;
-                  const isZero = totalPct === 0;
-                  return (
-                    <div className="flex items-center justify-between text-[11px] font-data-mono px-1 text-on-surface-variant">
-                      <span>Total do Mix Baseline:</span>
-                      <span className={`font-bold ${isZero ? 'text-on-surface-variant' : is100 ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-800 dark:text-amber-400'}`}>
-                        {totalPct.toFixed(1)}% {isZero ? '(zerado)' : is100 ? '✓ (100%)' : '(atenção: difere de 100%)'}
-                      </span>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* CONFIGURAÇÃO DOS FIXOS DE APROXIMAÇÃO FINAL (C / TFINAL / VELOCIDADE) */}
-              <div className="pt-3 border-t border-outline-variant space-y-2">
-                <div>
-                  <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-1.5">
-                    <MapPin size={14} className="text-primary" />
-                    CONFIGURAÇÃO DOS FIXOS DE APROXIMAÇÃO FINAL (C / TFINAL):
-                  </span>
-                  <p className="text-[10px] text-on-surface-variant font-data-mono mt-0.5">
-                    Defina a distância (C em NM) e tempo de referência (s) de até 3 fixos. O fixo selecionado determina C e a velocidade média das aeronaves até o final dos cálculos.
+                  <h3 className="font-label-caps text-sm font-bold text-primary">CONFIGURAR AERÓDROMO E PISTAS</h3>
+                  <p className="text-[11px] text-on-surface-variant mt-0.5">
+                    {icao || '—'} · {studyRunways.length} {studyRunways.length === 1 ? 'cabeceira' : 'cabeceiras'} · C = {activeFafDistNm} NM ({selectedFaf === 'FAF' ? 'FAF (OM/THR)' : selectedFaf})
                   </p>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(['FAF2', 'FAF1', 'FAF'] as const).map(fKey => {
-                    const cfg = fafConfigs[fKey];
-                    const isSelected = selectedFaf === fKey;
-                    const dist = typeof cfg.distNm === 'number' ? cfg.distNm : 0;
-                    const tempo = typeof cfg.tempoSec === 'number' ? cfg.tempoSec : 0;
-                    const refSpeed = dist > 0 && tempo > 0 ? Math.round((dist * 3600) / tempo) : null;
-
-                    return (
-                      <div
-                        key={fKey}
-                        onClick={() => setSelectedFaf(fKey)}
-                        className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-primary/10 border-primary shadow-xs ring-1 ring-primary/40'
-                            : 'bg-surface-container-lowest border-outline-variant/60 hover:border-outline-variant'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <label className="flex items-center gap-1.5 cursor-pointer font-bold text-xs text-primary">
-                            <input
-                              type="radio"
-                              name="selectedFafConfigModal"
-                              checked={isSelected}
-                              onChange={() => setSelectedFaf(fKey)}
-                              className="accent-primary cursor-pointer w-3.5 h-3.5"
-                            />
-                            <span>{fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}</span>
-                          </label>
-                          {isSelected && (
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-primary text-on-primary">
-                              ATIVO
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="space-y-1.5 text-xs font-data-mono">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[10px] text-on-surface-variant">Distância (C):</span>
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="number"
-                                step={0.1}
-                                min={0.5}
-                                max={30}
-                                placeholder="ex: 5.0"
-                                value={cfg.distNm}
-                                onClick={e => e.stopPropagation()}
-                                onChange={e => {
-                                  const val = e.target.value === '' ? '' : parseFloat(e.target.value);
-                                  setFafConfigs(prev => ({
-                                    ...prev,
-                                    [fKey]: { ...prev[fKey], distNm: val }
-                                  }));
-                                }}
-                                className="w-16 px-1.5 py-0.5 text-right font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
-                              />
-                              <span className="text-[10px] text-on-surface-variant">NM</span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[10px] text-on-surface-variant">Tempo Padrão:</span>
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="number"
-                                step={1}
-                                min={10}
-                                max={1200}
-                                placeholder="ex: 130"
-                                value={cfg.tempoSec}
-                                onClick={e => e.stopPropagation()}
-                                onChange={e => {
-                                  const val = e.target.value === '' ? '' : parseFloat(e.target.value);
-                                  setFafConfigs(prev => ({
-                                    ...prev,
-                                    [fKey]: { ...prev[fKey], tempoSec: val }
-                                  }));
-                                }}
-                                className="w-16 px-1.5 py-0.5 text-right font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
-                              />
-                              <span className="text-[10px] text-on-surface-variant">s</span>
-                            </div>
-                          </div>
-
-                          <div className="pt-1 border-t border-outline-variant/30 flex items-center justify-between text-[10px]">
-                            <span className="text-on-surface-variant">Velocidade Ref:</span>
-                            <span className="font-bold text-emerald-700 dark:text-emerald-400">
-                              {refSpeed ? `${refSpeed} kt` : '-'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <button
+                  onClick={() => setShowConfigModal(false)}
+                  className="p-1.5 hover:bg-surface-container-high rounded-lg text-on-surface-variant cursor-pointer"
+                  title="Fechar"
+                >
+                  <X size={18} />
+                </button>
               </div>
 
-              {/* Ações Rápidas */}
-              <div className="pt-3 border-t border-outline-variant flex items-center justify-between">
+              {/* Abas */}
+              <div className="px-6 flex gap-1 border-b border-outline-variant">
+                {cfgTabs.map(t => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setCfgTab(t.key)}
+                    className={`relative px-3 py-2 text-xs font-bold flex items-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors ${cfgTab === t.key
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}
+                  >
+                    {t.icon}
+                    {t.label}
+                    {t.alerta && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="PU não soma 100%" />}
+                  </button>
+                ))}
+              </div>
+
+              {/* Conteúdo */}
+              <div className="px-6 py-5 overflow-y-auto text-xs space-y-4 min-h-[260px]">
+                {cfgTab === 'AD' && (
+                  <>
+                    <div className="grid grid-cols-[120px_1fr] gap-3">
+                      <div>
+                        <label className={labelCls}>ICAO</label>
+                        <input
+                          type="text"
+                          maxLength={4}
+                          value={icao}
+                          onChange={e => setIcao(e.target.value.toUpperCase())}
+                          className={`${inputCls} w-full font-bold text-sm uppercase`}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Nome do aeródromo</label>
+                        <input type="text" value={nomeAeroporto} onChange={e => setNomeAeroporto(e.target.value)} className={`${inputCls} w-full`} />
+                      </div>
+                    </div>
+                    <div>
+                      <label className={labelCls}>Sistema de pistas (como aparece nos relatórios)</label>
+                      <input
+                        type="text"
+                        value={sistemaPistas}
+                        placeholder="ex.: 13/31 ou 09L/27R e 09R/27L"
+                        onChange={e => setSistemaPistas(e.target.value)}
+                        className={`${inputCls} w-full`}
+                      />
+                    </div>
+                    <p className="text-[11px] text-on-surface-variant">
+                      O mix de aeronaves é informado na aba <strong>Mix &amp; PU</strong>.
+                    </p>
+                  </>
+                )}
+
+                {cfgTab === 'RWY' && (
+                  <>
+                    <div className="rounded-lg border border-outline-variant overflow-hidden">
+                      <table className="w-full text-xs font-data-mono">
+                        <thead>
+                          <tr className="bg-surface-container text-on-surface-variant font-label-caps text-[10px]">
+                            <th className="text-left px-3 py-2">CABECEIRA</th>
+                            <th className="text-left px-3 py-2" title="Cabeceiras com a mesma pista são ponderadas juntas pelo PU">PISTA FÍSICA</th>
+                            <th className="text-right px-3 py-2">PU</th>
+                            <th className="w-10" />
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-outline-variant/60">
+                          {studyRunways.map(rwy => (
+                            <tr key={rwy.id}>
+                              <td className="px-3 py-1.5 font-bold text-primary">{rwy.name}</td>
+                              <td className="px-3 py-1.5">
+                                <input
+                                  type="text"
+                                  value={pistaManual[rwy.id] ?? ''}
+                                  placeholder={pistaDe[rwy.id]}
+                                  onChange={e => setPistaManual(prev => ({ ...prev, [rwy.id]: e.target.value.toUpperCase() }))}
+                                  className={`${inputCls} w-28`}
+                                />
+                              </td>
+                              <td className="px-3 py-1.5 text-right">
+                                <div className="inline-flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step={0.1}
+                                    min={0}
+                                    max={100}
+                                    value={Number((rwy.pu * 100).toFixed(2))}
+                                    onChange={e => handleUpdateRunwayPu(rwy.id, parseFloat(e.target.value) || 0)}
+                                    className={`${inputCls} w-20 text-right font-bold`}
+                                  />
+                                  <span className="text-on-surface-variant">%</span>
+                                </div>
+                              </td>
+                              <td className="px-2 py-1.5 text-center">
+                                <button
+                                  onClick={() => handleRemoveRunway(rwy.id)}
+                                  className="p-1 hover:bg-rose-500/15 text-rose-700 dark:text-rose-400 rounded cursor-pointer"
+                                  title={`Remover ${rwy.name}`}
+                                >
+                                  <Trash2 size={14} />
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                          {/* Nova cabeceira */}
+                          <tr className="bg-surface-container-low/60">
+                            <td className="px-3 py-1.5" colSpan={2}>
+                              <input
+                                type="text"
+                                placeholder="Nova cabeceira (ex.: 07, 25, 09L)"
+                                value={newRwyName}
+                                onChange={e => setNewRwyName(e.target.value)}
+                                onKeyDown={e => { if (e.key === 'Enter') handleAddRunway(); }}
+                                className={`${inputCls} w-full`}
+                              />
+                            </td>
+                            <td className="px-3 py-1.5 text-right">
+                              <div className="inline-flex items-center gap-1">
+                                <input
+                                  type="number"
+                                  step={0.1}
+                                  min={0}
+                                  max={100}
+                                  placeholder="PU"
+                                  value={newRwyPu}
+                                  onChange={e => setNewRwyPu(e.target.value)}
+                                  className={`${inputCls} w-20 text-right`}
+                                />
+                                <span className="text-on-surface-variant">%</span>
+                              </div>
+                            </td>
+                            <td className="px-2 py-1.5 text-center">
+                              <button
+                                onClick={handleAddRunway}
+                                disabled={!newRwyName.trim()}
+                                className="p-1 rounded bg-primary text-on-primary disabled:opacity-40 cursor-pointer"
+                                title="Adicionar cabeceira"
+                              >
+                                <Plus size={14} />
+                              </button>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+
+                    <div className="flex items-center justify-between gap-3 flex-wrap">
+                      <div className="flex items-center gap-2 flex-wrap font-data-mono text-[11px]">
+                        {somas.map(sv => {
+                          const ok = Math.abs(sv.v - 100) < 0.1;
+                          return (
+                            <span
+                              key={sv.g}
+                              className={`px-2 py-0.5 rounded border font-bold ${ok
+                                ? 'border-emerald-600/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                                : 'border-amber-600/50 bg-amber-500/10 text-amber-800 dark:text-amber-300'}`}
+                            >
+                              {porPista ? `Pista ${sv.g}` : 'Soma'}: {sv.v.toFixed(1)}% {ok ? '✓' : '≠ 100%'}
+                            </span>
+                          );
+                        })}
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleDividePuEqually}
+                        className="px-2.5 py-1 rounded-md border border-outline-variant text-[11px] font-bold text-on-surface hover:bg-surface-container-high cursor-pointer"
+                        title={porPista ? 'Divide o PU igualmente entre as cabeceiras de cada pista' : 'Divide o PU igualmente entre as cabeceiras'}
+                      >
+                        Dividir igualmente
+                      </button>
+                    </div>
+                    <p className="text-[11px] text-on-surface-variant">
+                      {porPista
+                        ? 'Pistas independentes: o PU de cada pista deve somar 100% entre as suas cabeceiras.'
+                        : 'O PU das cabeceiras deve somar 100%.'}{' '}
+                      A pista física é sugerida pela cabeceira oposta; altere só se precisar.
+                    </p>
+                  </>
+                )}
+
+                {cfgTab === 'FAF' && (
+                  <>
+                    <p className="text-[11px] text-on-surface-variant">
+                      Escolha o fixo usado como referência do TFINAL. A distância dele é o <strong>C</strong> do cálculo e define a velocidade na final.
+                    </p>
+                    <div className="rounded-lg border border-outline-variant overflow-hidden">
+                      <table className="w-full text-xs font-data-mono">
+                        <thead>
+                          <tr className="bg-surface-container text-on-surface-variant font-label-caps text-[10px]">
+                            <th className="w-10" />
+                            <th className="text-left px-3 py-2">FIXO</th>
+                            <th className="text-right px-3 py-2">DISTÂNCIA C</th>
+                            <th className="text-right px-3 py-2" title="Tempo típico do fixo à cabeceira, só para conferência da velocidade">TEMPO DE REF.</th>
+                            <th className="text-right px-3 py-2">VEL. REF.</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-outline-variant/60">
+                          {(['FAF', 'FAF1', 'FAF2'] as const).map(fKey => {
+                            const cfg = fafConfigs[fKey];
+                            const isSel = selectedFaf === fKey;
+                            const dist = typeof cfg.distNm === 'number' ? cfg.distNm : 0;
+                            const tempo = typeof cfg.tempoSec === 'number' ? cfg.tempoSec : 0;
+                            const v = dist > 0 && tempo > 0 ? Math.round((dist * 3600) / tempo) : null;
+                            return (
+                              <tr key={fKey} className={isSel ? 'bg-primary/5' : ''}>
+                                <td className="px-3 py-1.5 text-center">
+                                  <input
+                                    type="radio"
+                                    name="fafCfg"
+                                    checked={isSel}
+                                    onChange={() => setSelectedFaf(fKey)}
+                                    className="accent-primary cursor-pointer w-3.5 h-3.5"
+                                  />
+                                </td>
+                                <td className="px-3 py-1.5 font-bold text-primary cursor-pointer" onClick={() => setSelectedFaf(fKey)}>
+                                  {fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}
+                                  {isSel && <span className="ml-2 px-1.5 py-px rounded text-[9px] bg-primary text-on-primary">EM USO</span>}
+                                </td>
+                                <td className="px-3 py-1.5 text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step={0.1}
+                                      min={0.5}
+                                      max={30}
+                                      placeholder="—"
+                                      value={cfg.distNm}
+                                      onChange={e => {
+                                        const val = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                        setFafConfigs(prev => ({ ...prev, [fKey]: { ...prev[fKey], distNm: val } }));
+                                      }}
+                                      className={`${inputCls} w-20 text-right font-bold`}
+                                    />
+                                    <span className="text-on-surface-variant">NM</span>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-1.5 text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step={1}
+                                      min={10}
+                                      max={1200}
+                                      placeholder="—"
+                                      value={cfg.tempoSec}
+                                      onChange={e => {
+                                        const val = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                        setFafConfigs(prev => ({ ...prev, [fKey]: { ...prev[fKey], tempoSec: val } }));
+                                      }}
+                                      className={`${inputCls} w-20 text-right`}
+                                    />
+                                    <span className="text-on-surface-variant">s</span>
+                                  </div>
+                                </td>
+                                <td className="px-3 py-1.5 text-right font-bold text-emerald-700 dark:text-emerald-400">{v ? `${v} kt` : '—'}</td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Rodapé */}
+              <div className="px-6 py-4 border-t border-outline-variant flex items-center justify-between gap-3">
                 <button
                   onClick={handleImportBaseConfig}
-                  className="text-xs text-primary font-bold underline cursor-pointer hover:text-primary/80 transition-colors"
+                  className="text-[11px] text-on-surface-variant hover:text-primary font-bold cursor-pointer"
+                  title="Copia o aeródromo, as cabeceiras e os fixos configurados na sessão de coleta"
                 >
-                  Importar Configurações da Sessão Atual
+                  Usar configuração da sessão de coleta
+                </button>
+                <button
+                  onClick={() => setShowConfigModal(false)}
+                  className="px-4 py-2 bg-primary text-on-primary font-label-caps text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  CONCLUIR
                 </button>
               </div>
             </div>
-
-            <div className="pt-2 flex justify-end">
-              <button
-                onClick={() => setShowConfigModal(false)}
-                className="px-4 py-2 bg-primary text-on-primary font-label-caps text-xs font-bold rounded-lg cursor-pointer"
-              >
-                CONCLUIR E APLICAR
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL DO RELATÓRIO EXECUTIVO OFICIAL (PARECER TÉCNICO) RENDERIZADO VIA PORTAL */}
       {showParecerModal && typeof document !== 'undefined' && createPortal(
