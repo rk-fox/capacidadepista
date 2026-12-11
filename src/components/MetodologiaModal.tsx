@@ -583,6 +583,26 @@ export function MetodologiaModal({
     return result;
   }, [studyRunways, filteredColetas, selectedFaf, getColetaTfinal, activeFafDistNm, fafConfigs, coletaTimeOverrides]);
 
+  // Quantidade de tempos de final (> 0) coletados por fixo, considerando os tráfegos marcados
+  const fafDataCount = useMemo(() => {
+    const n: Record<'FAF' | 'FAF1' | 'FAF2', number> = { FAF: 0, FAF1: 0, FAF2: 0 };
+    filteredColetas.forEach(c => {
+      (['FAF', 'FAF1', 'FAF2'] as const).forEach(k => {
+        const v = getColetaTfinal(c, k);
+        if (v !== undefined && v > 0) n[k]++;
+      });
+    });
+    return n;
+  }, [filteredColetas, getColetaTfinal]);
+  const fafSemDados = (k: 'FAF' | 'FAF1' | 'FAF2') => coletas.length > 0 && fafDataCount[k] === 0;
+  const escolherFaf = (k: 'FAF' | 'FAF1' | 'FAF2') => { if (!fafSemDados(k)) setSelectedFaf(k); };
+
+  useEffect(() => {
+    if (coletas.length === 0 || fafDataCount[selectedFaf] > 0) return;
+    const alt = (['FAF', 'FAF1', 'FAF2'] as const).find(k => fafDataCount[k] > 0);
+    if (alt) setSelectedFaf(alt);
+  }, [fafDataCount, selectedFaf, coletas.length]);
+
   // Tráfegos com valores inválidos (zerados ou velocidade na final fora de 60–250 kt)
   const invalidReasons = useMemo(() => {
     const m: Record<string, string> = {};
@@ -1299,30 +1319,39 @@ export function MetodologiaModal({
     }
   }, [estudoCarregado, snapshotJson]);
 
-  const salvarEstudo = async () => {
+  const salvarEstudo = () => {
     const tamanho = new Blob([snapshotJson]).size;
     if (tamanho > 900_000) {
       alert(`O estudo ficou grande demais para salvar (${Math.round(tamanho / 1024)} KB; limite ~900 KB), provavelmente pela planilha importada. Reduza a base importada ou use as coletas do sistema.`);
       return;
     }
-    try {
-      setSalvandoEstudo(true);
-      const salvoEm = Date.now();
-      const salvoPor = auth.currentUser?.email || auth.currentUser?.displayName || '';
-      await setDoc(estudoRef, { ...snapshotEstudo, salvoEm, salvoPor });
-      setEstudoSalvoJson(snapshotJson);
-      setEstudoInfo({ salvoEm, salvoPor });
-    } catch (err: any) {
-      console.error(err);
-      alert(`Não foi possível salvar o estudo: ${err?.message || err}\n(Verifique as regras do Firestore para settings/estudoCapacidade.)`);
-    } finally {
-      setSalvandoEstudo(false);
-    }
+    // Sem await: o Firestore grava no cache local na hora e sincroniza quando houver conexão.
+    // Se o servidor recusar (ex.: regras), o estudo volta a aparecer como não salvo.
+    const salvoEm = Date.now();
+    const salvoPor = auth.currentUser?.email || auth.currentUser?.displayName || '';
+    const anterior = estudoSalvoJson;
+    setSalvandoEstudo(true);
+    setEstudoSalvoJson(snapshotJson);
+    setEstudoInfo({ salvoEm, salvoPor });
+    setDoc(estudoRef, { ...snapshotEstudo, salvoEm, salvoPor })
+      .catch((err: any) => {
+        console.error(err);
+        setEstudoSalvoJson(anterior);
+        alert(`Não foi possível salvar o estudo: ${err?.message || err}\n(Verifique as regras do Firestore para settings/estudoCapacidade.)`);
+      });
+    setTimeout(() => setSalvandoEstudo(false), 400);
   };
 
-  const reiniciarEstudo = async () => {
-    if (!window.confirm('Reiniciar o estudo?\n\nMix, PU, cabeceiras, edições manuais, cenário 3/5 NM, obras e a planilha importada voltam ao padrão, e o estudo salvo é apagado. Os voos coletados não são apagados.')) return;
-    const reincluir = window.confirm('Marcar novamente TODOS os tráfegos para o cálculo?\n\nOK = sim, todos voltam ao cálculo.\nCancelar = manter a seleção atual (incluídos/excluídos).');
+  const [showResetModal, setShowResetModal] = useState(false);
+  const [resetReincluir, setResetReincluir] = useState(false);
+  const [reiniciando, setReiniciando] = useState(false);
+  const reiniciarEstudo = () => {
+    setResetReincluir(false);
+    setShowResetModal(true);
+  };
+
+  const executarReinicio = (reincluir: boolean) => {
+    setReiniciando(true);
     const ids = initialValidRwys.map(r => r.replace(/^RWY\s*/i, '')).filter(Boolean);
     setIcao(currentAd || '');
     setNomeAeroporto(currentAd ? getAdFullName(currentAd) : '');
@@ -1356,16 +1385,15 @@ export function MetodologiaModal({
       setIgnoredColetaIds(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => flightIdSet.has(k))));
       setMotivosExclusao(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => flightIdSet.has(k))));
     }
-    try {
-      await deleteDoc(estudoRef);
-    } catch (err) {
-      console.error('Falha ao apagar o estudo salvo', err);
-    }
+    // Sem await: offline, o Firestore só confirma quando a conexão voltar (a exclusão fica na fila)
+    deleteDoc(estudoRef).catch(err => console.error('Falha ao apagar o estudo salvo', err));
     setEstudoInfo(null);
     referenciaDefinida.current = false;
     setEstudoCarregado(false);
     setTimeout(() => setEstudoCarregado(true), 0);
     setActiveTab('COLETAS');
+    setReiniciando(false);
+    setShowResetModal(false);
   };
 
   const fecharModal = () => {
@@ -1824,17 +1852,23 @@ export function MetodologiaModal({
                       const dist = fafConfigs[fafKey]?.distNm;
                       const label = fafKey === 'FAF' ? 'FAF (OM/THR)' : fafKey;
                       const distStr = dist ? ` (${dist} NM)` : '';
+                      const semDados = fafSemDados(fafKey);
                       return (
                         <button
                           key={fafKey}
                           type="button"
-                          onClick={() => setSelectedFaf(fafKey)}
-                          className={`px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer ${
+                          disabled={semDados}
+                          onClick={() => escolherFaf(fafKey)}
+                          className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${
                             selectedFaf === fafKey
                               ? 'bg-primary text-on-primary shadow-xs font-bold'
-                              : 'text-on-surface-variant hover:text-primary'
+                              : semDados
+                                ? 'text-on-surface-variant/50 cursor-not-allowed line-through'
+                                : 'text-on-surface-variant hover:text-primary cursor-pointer'
                           }`}
-                          title={`Utilizar tempos de ${fafKey}${distStr} como TFINAL para calcular a velocidade de aproximação`}
+                          title={semDados
+                            ? `Sem tempos coletados para ${label}: não há como calcular a velocidade na final com este fixo`
+                            : `Utilizar ${fafDataCount[fafKey]} tempos de ${label}${distStr} como TFINAL para calcular a velocidade de aproximação`}
                         >
                           {label}{distStr}
                         </button>
@@ -3865,7 +3899,7 @@ export function MetodologiaModal({
                 {cfgTab === 'FAF' && (
                   <>
                     <p className="text-[11px] text-on-surface-variant">
-                      Escolha o fixo usado como referência do TFINAL. A distância dele é o <strong>C</strong> do cálculo e define a velocidade na final.
+                      Escolha o fixo usado como referência do TFINAL. A distância dele é o <strong>C</strong> do cálculo e define a velocidade na final. Só é possível usar um fixo que tenha tempos coletados nos tráfegos marcados.
                     </p>
                     <div className="rounded-lg border border-outline-variant overflow-hidden">
                       <table className="w-full text-xs font-data-mono">
@@ -3880,6 +3914,7 @@ export function MetodologiaModal({
                           {(['FAF', 'FAF1', 'FAF2'] as const).map(fKey => {
                             const cfg = fafConfigs[fKey];
                             const isSel = selectedFaf === fKey;
+                            const semDados = fafSemDados(fKey);
                             return (
                               <tr key={fKey} className={isSel ? 'bg-primary/5' : ''}>
                                 <td className="px-3 py-1.5 text-center">
@@ -3887,13 +3922,24 @@ export function MetodologiaModal({
                                     type="radio"
                                     name="fafCfg"
                                     checked={isSel}
-                                    onChange={() => setSelectedFaf(fKey)}
-                                    className="accent-primary cursor-pointer w-3.5 h-3.5"
+                                    disabled={semDados}
+                                    onChange={() => escolherFaf(fKey)}
+                                    className="accent-primary cursor-pointer disabled:cursor-not-allowed w-3.5 h-3.5"
                                   />
                                 </td>
-                                <td className="px-3 py-1.5 font-bold text-primary cursor-pointer" onClick={() => setSelectedFaf(fKey)}>
-                                  {fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}
+                                <td
+                                  className={`px-3 py-1.5 ${semDados ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                                  onClick={() => escolherFaf(fKey)}
+                                >
+                                  <span className={`font-bold ${semDados ? 'text-on-surface-variant' : 'text-primary'}`}>{fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}</span>
                                   {isSel && <span className="ml-2 px-1.5 py-px rounded text-[9px] bg-primary text-on-primary">EM USO</span>}
+                                  <span className={`block text-[10px] mt-0.5 ${semDados ? 'text-amber-800 dark:text-amber-300' : 'text-on-surface-variant'}`}>
+                                    {coletas.length === 0
+                                      ? 'sem coletas carregadas'
+                                      : semDados
+                                        ? 'sem tempos coletados: não pode ser usado'
+                                        : `${fafDataCount[fKey]} tempos coletados`}
+                                  </span>
                                 </td>
                                 <td className="px-3 py-1.5 text-right">
                                   <div className="inline-flex items-center gap-1">
@@ -3943,6 +3989,80 @@ export function MetodologiaModal({
           </div>
         );
       })()}
+
+      {/* Confirmação de reinício do estudo */}
+      {showResetModal && (
+        <div className="fixed inset-0 z-60 bg-black/70 flex items-center justify-center p-4" onClick={() => !reiniciando && setShowResetModal(false)}>
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="reset-title"
+            className="bg-surface border border-outline-variant rounded-2xl w-full max-w-md shadow-2xl"
+            onClick={e => e.stopPropagation()}
+            onKeyDown={e => { if (e.key === 'Escape' && !reiniciando) setShowResetModal(false); }}
+          >
+            <div className="px-6 pt-5 pb-4 flex items-start gap-3">
+              <div className="p-2 rounded-lg bg-rose-500/10 border border-rose-500/30 text-rose-700 dark:text-rose-300 shrink-0">
+                <RefreshCcw size={18} />
+              </div>
+              <div className="min-w-0">
+                <h3 id="reset-title" className="font-label-caps text-sm font-bold text-primary">REINICIAR ESTUDO</h3>
+                <p className="text-xs text-on-surface-variant mt-1 leading-relaxed">
+                  O estudo volta ao padrão e o estudo salvo é apagado. Os voos coletados não são apagados.
+                </p>
+              </div>
+            </div>
+
+            <div className="px-6 pb-4 space-y-3 text-xs">
+              <ul className="grid grid-cols-2 gap-x-3 gap-y-1 text-on-surface-variant font-data-mono text-[11px] bg-surface-container-low border border-outline-variant rounded-lg p-3">
+                <li>· Mix e PU</li>
+                <li>· Cabeceiras e pistas</li>
+                <li>· Edições manuais</li>
+                <li>· Separação 3/5 NM</li>
+                <li>· Fixo e distância C</li>
+                <li>· Estudo de obras</li>
+                <li className="col-span-2">· Planilha importada{coletasImportadas.length ? ` (${coletasImportadas.length} registros)` : ''}</li>
+              </ul>
+
+              <label className="flex items-start gap-2.5 p-3 rounded-lg border border-outline-variant hover:border-outline cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={resetReincluir}
+                  onChange={e => setResetReincluir(e.target.checked)}
+                  className="mt-0.5 accent-primary w-3.5 h-3.5 cursor-pointer"
+                />
+                <span>
+                  <span className="font-bold text-on-surface">Marcar todos os tráfegos de novo para o cálculo</span>
+                  <span className="block text-[11px] text-on-surface-variant mt-0.5">
+                    {excluidosCount > 0
+                      ? `${excluidosCount} ${excluidosCount === 1 ? 'tráfego está desmarcado' : 'tráfegos estão desmarcados'}. Sem esta opção, a seleção atual é mantida.`
+                      : 'Nenhum tráfego está desmarcado no momento.'}
+                  </span>
+                </span>
+              </label>
+            </div>
+
+            <div className="px-6 py-4 border-t border-outline-variant flex items-center justify-end gap-2">
+              <button
+                autoFocus
+                onClick={() => setShowResetModal(false)}
+                disabled={reiniciando}
+                className="px-4 py-2 rounded-lg border border-outline-variant text-xs font-label-caps font-bold text-on-surface hover:bg-surface-container-high cursor-pointer disabled:opacity-50"
+              >
+                CANCELAR
+              </button>
+              <button
+                onClick={() => executarReinicio(resetReincluir)}
+                disabled={reiniciando}
+                className="px-4 py-2 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-xs font-label-caps font-bold flex items-center gap-1.5 cursor-pointer disabled:opacity-60"
+              >
+                <RefreshCcw size={13} className={reiniciando ? 'animate-spin' : ''} />
+                {reiniciando ? 'REINICIANDO...' : 'REINICIAR ESTUDO'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* MODAL DO RELATÓRIO EXECUTIVO OFICIAL (PARECER TÉCNICO) RENDERIZADO VIA PORTAL */}
       {showParecerModal && typeof document !== 'undefined' && createPortal(

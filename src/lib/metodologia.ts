@@ -431,17 +431,15 @@ export function decolagensParaPousos(a: number, alfabeta: number, buffer: number
 
 export interface ParOrdenado { a: number; d: number; total: number; isBalanced?: boolean; regime?: 'A>=D' | 'A<D' }
 
-/** Pares ordenados de A = máx até 0, com o regime de cada par. */
-export function paresOrdenados(alfabeta: number, buffer: number, aEq: number, dEq: number): ParOrdenado[] {
+/**
+ * Pares ordenados centrados no par balanceado: A = A_eq + amplitude … A_eq − amplitude
+ * (9 pares com amplitude 4, como na planilha de cálculo), com o regime de cada par.
+ */
+export function paresOrdenados(alfabeta: number, buffer: number, aEq: number, dEq: number, amplitude = 4): ParOrdenado[] {
   if (alfabeta <= 0) return [];
-  const maxArr = Math.floor(60 / alfabeta);
   const out: ParOrdenado[] = [];
-  const seen = new Set<string>();
-  for (let a = maxArr; a >= 0; a--) {
+  for (let a = aEq + amplitude; a >= Math.max(0, aEq - amplitude); a--) {
     const d = decolagensParaPousos(a, alfabeta, buffer);
-    const k = `${a}-${d}`;
-    if (seen.has(k)) continue;
-    seen.add(k);
     out.push({ a, d, total: a + d, isBalanced: a === aEq && d === dEq, regime: d <= a ? 'A>=D' : 'A<D' });
   }
   return out;
