@@ -524,10 +524,10 @@ function drawingXml(charts: ChartSpec[]) {
 // ---------------------------------------------------------------------------
 export const BASE_PADRAO_HEADERS = [
   'CALLSIGN', 'REGMARK', 'EOBT', 'ELDT', 'ACTYPE', 'WAKETURB', 'ADEP', 'ADES', 'TIPO DE VOO', 'EVENTO', 'PISTA', 'MET',
-  'TOPD', 'TAXIWAY', 'TFINAL', 'TFINAL6', 'TFINAL7', 'TFINAL8', 'TOPP', 'SID', 'IAP', 'THRspeed', 'CIA AEREA', 'CALCULO', 'MOTIVO'
+  'TOPD', 'TAXIWAY', 'TFINAL', 'TFINAL6', 'TFINAL7', 'TFINAL8', 'TOPP', 'SID', 'IAP', 'THRspeed', 'CIA AEREA'
 ];
 export const BASE_DETALHADA_HEADERS = [
-  'Indicativo', 'Tipo', 'Esteira', 'AD', 'RWY', 'Táxi', 'Operação', 'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'HIRO', 'OBS', 'CALCULO', 'MOTIVO'
+  'Indicativo', 'Tipo', 'Esteira', 'AD', 'RWY', 'Táxi', 'Operação', 'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'HIRO', 'OBS'
 ];
 const NUM_PADRAO = new Set(['TOPD', 'TFINAL', 'TFINAL6', 'TFINAL7', 'TFINAL8', 'TOPP']);
 const NUM_DET = new Set(['Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP']);
@@ -546,23 +546,23 @@ function basePadraoRow(c: ColetaExport, icao: string): Array<string | number | u
     c.matricula, c.matricula, ev === 'DEP' ? c.eobt : '', ev === 'ARR' ? c.eldt : '', c.tipo, wakeCode(c.esteira),
     c.adep || (ev === 'DEP' ? icao : ''), c.ades || (ev === 'ARR' ? icao : ''), 'G', ev, c.runway, c.regra === 'VFR' ? 'VMC' : 'VMC',
     ev === 'DEP' ? c.topdSec : undefined, c.twy, ev === 'ARR' ? (c.fafSec ?? c.omThrSec) : undefined, c.faf1Sec, c.faf2Sec, undefined,
-    ev === 'ARR' ? c.toppSec : undefined, '', '', '', '', c.incluido ? 'S' : 'N', c.motivo || ''
+    ev === 'ARR' ? c.toppSec : undefined, '', '', '', ''
   ];
 }
 function baseDetalhadaRow(c: ColetaExport, icao: string): Array<string | number | undefined> {
   const ev = evento(c);
   return [
     c.matricula, c.tipo, wakeCode(c.esteira), icao, c.runway, c.twy, ev, c.ingressoSec, c.corridaSec, c.topdSec,
-    c.faf2Sec, c.faf1Sec, c.fafSec ?? c.omThrSec, c.toppSec, '', c.observacao || '', c.incluido ? 'S' : 'N', c.motivo || ''
+    c.faf2Sec, c.faf1Sec, c.fafSec ?? c.omThrSec, c.toppSec, '', c.observacao || ''
   ];
 }
 
-function buildBaseSheet(headers: string[], rows: Array<Array<string | number | undefined>>, numCols: Set<string>, incl: boolean[]) {
+function buildBaseSheet(headers: string[], rows: Array<Array<string | number | undefined>>, numCols: Set<string>) {
   const sh = new SheetBuilder();
   headers.forEach((h, k) => sh.str(1, k + 1, h, S.baseHdr));
   rows.forEach((row, i) => {
     const r = i + 2;
-    const st = !incl[i] ? S.excl : (r % 2 === 0 ? S.base : S.cell);
+    const st = r % 2 === 0 ? S.base : S.cell;
     row.forEach((v, k) => {
       if (numCols.has(headers[k]) && typeof v === 'number') sh.num(r, k + 1, v, st);
       else sh.str(r, k + 1, v === undefined || v === null ? '' : String(v), st);
@@ -586,9 +586,8 @@ export function buildCapacidadeZip(inp: CapacidadeExportInput): JSZip {
   const detName = 'Base detalhada';
 
   const calc = buildCalcSheet(inp, calcName);
-  const incl = inp.coletas.map(c => c.incluido);
-  const padrao = buildBaseSheet(BASE_PADRAO_HEADERS, inp.coletas.map(c => basePadraoRow(c, icao)), NUM_PADRAO, incl);
-  const det = buildBaseSheet(BASE_DETALHADA_HEADERS, inp.coletas.map(c => baseDetalhadaRow(c, icao)), NUM_DET, incl);
+  const padrao = buildBaseSheet(BASE_PADRAO_HEADERS, inp.coletas.map(c => basePadraoRow(c, icao)), NUM_PADRAO);
+  const det = buildBaseSheet(BASE_DETALHADA_HEADERS, inp.coletas.map(c => baseDetalhadaRow(c, icao)), NUM_DET);
 
   const zip = new JSZip();
   const nCharts = calc.charts.length;
