@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { X, FileSpreadsheet, Download, Copy, Check, Search, Filter, RefreshCw, Trash2, AlertTriangle, Pencil } from 'lucide-react';
 import { Flight } from '../types';
 import { EditFlightModal } from './EditFlightModal';
-import { calcTopdSec } from '../lib/tempos';
+import { calcTopdSec, calcIngressoSec, calcCorridaSec } from '../lib/tempos';
 
 interface ExportModalProps {
   onClose: () => void;
@@ -81,9 +81,11 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
         ? (f.taxiwayOut || f.taxiway || '')
         : (f.taxiway || '');
 
-    const ingresso = isDep ? getDiffSecs(f.inicioTime, f.ingressoTime) : '';
-    const prevToCorrida = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
-    const corrida = isDep ? getDiffSecs(prevToCorrida, f.corridaTime) : '';
+    // Parciais do TOPD: ingresso (início → ingresso) e corrida (ingresso → corrida, ou início → corrida)
+    const ingressoSec = isDep ? calcIngressoSec(f) : undefined;
+    const corridaSec = isDep ? calcCorridaSec(f) : undefined;
+    const ingresso = ingressoSec !== undefined ? ingressoSec.toString() : '';
+    const corrida = corridaSec !== undefined ? corridaSec.toString() : '';
 
     const topdSec = isDep ? calcTopdSec(f) : undefined;
     const topd = topdSec !== undefined ? topdSec.toString() : '';

@@ -1,16 +1,28 @@
 import { Flight } from '../types';
 
+type TemposDep = Pick<Flight, 'inicioTime' | 'ingressoTime' | 'corridaTime'>;
+
 /**
- * TOPD (s) de uma decolagem.
- * TOPD = ingresso (início → ingresso, parcial opcional) + corrida (último marco antes da corrida → corrida),
- * onde o marco antes da corrida é a reação, a autorização, o ingresso ou o início, nessa ordem.
- * Basta ter início (ou ingresso) e corrida; sem ingresso a parcial vale 0.
+ * TOPD (s) = corrida − início.
+ * Com ingresso, é a soma das parciais (ingresso − início) + (corrida − ingresso), que dá o mesmo total.
+ * Reação e autorização são apenas estatísticas (exportação detalhada) e não entram no TOPD.
+ * Sem início, usa o ingresso como começo.
  */
-export function calcTopdSec(f: Pick<Flight, 'inicioTime' | 'ingressoTime' | 'autorizacaoTime' | 'reacaoTime' | 'corridaTime'>,
-  round: (x: number) => number = Math.floor): number | undefined {
-  if (!f.corridaTime) return undefined;
-  const prev = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
-  if (!prev || f.corridaTime <= prev) return undefined;
-  const ing = f.inicioTime && f.ingressoTime && f.ingressoTime > f.inicioTime ? round((f.ingressoTime - f.inicioTime) / 1000) : 0;
-  return ing + round((f.corridaTime - prev) / 1000);
+export function calcTopdSec(f: TemposDep, round: (x: number) => number = Math.floor): number | undefined {
+  const inicio = f.inicioTime || f.ingressoTime;
+  if (!f.corridaTime || !inicio || f.corridaTime <= inicio) return undefined;
+  return round((f.corridaTime - inicio) / 1000);
+}
+
+/** Parcial 1: ingresso − início (s). */
+export function calcIngressoSec(f: TemposDep, round: (x: number) => number = Math.floor): number | undefined {
+  if (!f.inicioTime || !f.ingressoTime || f.ingressoTime <= f.inicioTime) return undefined;
+  return round((f.ingressoTime - f.inicioTime) / 1000);
+}
+
+/** Parcial 2: corrida − ingresso (s); sem ingresso, corrida − início. */
+export function calcCorridaSec(f: TemposDep, round: (x: number) => number = Math.floor): number | undefined {
+  const ref = f.ingressoTime || f.inicioTime;
+  if (!f.corridaTime || !ref || f.corridaTime <= ref) return undefined;
+  return round((f.corridaTime - ref) / 1000);
 }

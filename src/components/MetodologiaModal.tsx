@@ -38,7 +38,7 @@ import {
   RefreshCcw
 } from 'lucide-react';
 import { Flight } from '../types';
-import { calcTopdSec } from '../lib/tempos';
+import { calcTopdSec, calcIngressoSec, calcCorridaSec } from '../lib/tempos';
 import { db, auth } from '../lib/firebase';
 import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import {
@@ -124,13 +124,9 @@ function convertFlightToColeta(f: Flight): ColetaRow {
   let topdSec: number | undefined;
 
   if (isDep) {
-    if (f.inicioTime && f.ingressoTime && f.ingressoTime > f.inicioTime) {
-      ingressoSec = Math.round((f.ingressoTime - f.inicioTime) / 1000);
-    }
-    const prevToCorrida = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
-    if (prevToCorrida && f.corridaTime && f.corridaTime > prevToCorrida) {
-      corridaSec = Math.round((f.corridaTime - prevToCorrida) / 1000);
-    }
+    // TOPD = corrida − início; ingresso e corrida são as parciais. Reação/autorização não entram.
+    ingressoSec = calcIngressoSec(f, Math.round);
+    corridaSec = calcCorridaSec(f, Math.round);
     topdSec = calcTopdSec(f, Math.round);
   }
 
