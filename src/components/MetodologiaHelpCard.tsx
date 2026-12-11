@@ -283,7 +283,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
               <span className="font-label-caps text-xs font-bold text-primary tracking-wide">
                 COMO FUNCIONA ESTA ABA? FUNDAMENTAÇÃO MCA 100-26
               </span>
-              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.2 rounded font-bold font-data-mono">
+              <span className="text-[10px] bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 px-2 py-0.2 rounded font-bold font-data-mono">
                 REGULAMENTAR
               </span>
             </div>
@@ -325,7 +325,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
             <ul className="space-y-1.5 text-on-surface-variant pl-1">
               {data.comoFunciona.map((item, idx) => (
                 <li key={idx} className="flex items-start gap-2">
-                  <CheckCircle2 size={13} className="text-emerald-400 shrink-0 mt-0.5" />
+                  <CheckCircle2 size={13} className="text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <span>{item}</span>
                 </li>
               ))}
@@ -336,7 +336,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
           {data.formulas.length > 0 && (
             <div>
               <h4 className="font-label-caps text-xs font-bold text-on-surface flex items-center gap-1.5 mb-2">
-                <ShieldCheck size={14} className="text-amber-400" />
+                <ShieldCheck size={14} className="text-amber-800 dark:text-amber-400" />
                 FÓRMULAS MATEMÁTICAS APLICADAS
               </h4>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -348,7 +348,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
                     <span className="font-label-caps text-[11px] font-bold text-primary block">
                       {f.nome}:
                     </span>
-                    <div className="px-2 py-1.5 bg-black/40 border border-outline-variant rounded font-data-mono text-[11px] text-amber-300 font-bold overflow-x-auto scrollbar-hide">
+                    <div className="px-2 py-1.5 bg-black/40 border border-outline-variant rounded font-data-mono text-[11px] text-amber-800 dark:text-amber-300 font-bold overflow-x-auto scrollbar-hide">
                       <code>{f.expressao}</code>
                     </div>
                     <p className="text-[11px] text-on-surface-variant leading-tight">

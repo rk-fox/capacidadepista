@@ -138,12 +138,12 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
   const defaultHeaders = [
     'CALLSIGN', 'REGMARK', 'EOBT', 'ELDT', 'ACTYPE', 'WAKETURB', 'ADEP', 'ADES',
     'TIPO DE VOO', 'EVENTO', 'PISTA', 'MET', 'TOPD', 'TAXIWAY', 'TFINAL', 'TFINAL6',
-    'TFINAL7', 'TFINAL8', 'TOPP', 'SID', 'IAP', 'THRspeed', 'CIA AEREA'
+    'TFINAL7', 'TFINAL8', 'TOPP', 'SID', 'IAP', 'THRspeed', 'CIA AEREA', 'CALCULO', 'MOTIVO'
   ];
 
   const detailedHeaders = [
     'Indicativo', 'Tipo', 'Esteira', 'AD', 'RWY', 'Táxi', 'Operação',
-    'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'HIRO', 'OBS'
+    'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'HIRO', 'OBS', 'CALCULO', 'MOTIVO'
   ];
 
 
@@ -179,7 +179,9 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
       '',
       '',
       '',
-      ''
+      '',
+      f.excluidoCalculo ? 'N' : 'S',
+      f.motivoExclusao || ''
     ];
   };
 
@@ -189,7 +191,7 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
 
     const rows = displayedFlights.map(f => {
       if (exportFormat === 'DEFAULT') {
-        return getDefaultFormatData(f);
+        return getDefaultFormatData(f).map(v => (typeof v === 'string' && /[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v));
       } else {
         const d = getRowData(f);
         return [
@@ -208,7 +210,9 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
           d.faf,
           d.topp,
           d.hiro,
-          `"${d.obs.replace(/"/g, '""')}"`
+          `"${d.obs.replace(/"/g, '""')}"`,
+          f.excluidoCalculo ? 'N' : 'S',
+          `"${(f.motivoExclusao || '').replace(/"/g, '""')}"`
         ];
       }
     });
@@ -239,7 +243,8 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
         const d = getRowData(f);
         return [
           d.indicativo, d.tipo, d.esteira, d.ad, d.rwy, d.taxi, d.operacao,
-          d.ingresso, d.corrida, d.topd, d.faf2, d.faf1, d.faf, d.topp, d.hiro, d.obs
+          d.ingresso, d.corrida, d.topd, d.faf2, d.faf1, d.faf, d.topp, d.hiro, d.obs,
+          f.excluidoCalculo ? 'N' : 'S', f.motivoExclusao || ''
         ].join("\t");
       }
     });

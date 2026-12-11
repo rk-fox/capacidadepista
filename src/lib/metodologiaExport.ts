@@ -389,8 +389,12 @@ export async function parseColetasFile(file: File): Promise<{
               else if (c === 'TOPD' || c.includes('TOTAL') || (c.includes('DEP') && c.includes('TEMPO'))) colMap.topd = idx;
               else if (c.includes('INGRESSO')) colMap.ingresso = idx;
               else if (c.includes('CORRIDA')) colMap.corrida = idx;
-              else if (c === 'TFINAL8' || c === 'FAF2' || c.includes('FAF 2') || c.includes('FAF2')) colMap.faf2 = idx;
-              else if (c === 'TFINAL7' || c === 'TFINAL6' || c === 'FAF1' || c.includes('FAF 1') || c.includes('FAF1')) colMap.faf1 = idx;
+              else if (c === 'CALCULO' || c === 'CÁLCULO' || c === 'INCLUIR' || c === 'NO CALCULO' || c === 'NO CÁLCULO') colMap.calculo = idx;
+              else if (c.startsWith('MOTIVO')) colMap.motivo = idx;
+              else if (c === 'EVENTO' || c === 'OPERAÇÃO' || c === 'OPERACAO') colMap.evento = idx;
+              else if (c === 'TFINAL8') { /* sem uso */ }
+              else if (c === 'TFINAL7' || c === 'FAF2' || c.includes('FAF 2') || c.includes('FAF2')) colMap.faf2 = idx;
+              else if (c === 'TFINAL6' || c === 'FAF1' || c.includes('FAF 1') || c.includes('FAF1')) colMap.faf1 = idx;
               else if (c === 'TFINAL' || c === 'FAF' || c.includes('OM/THR') || c.includes('OM_THR') || c.includes('OM') || c.includes('THR') || c.includes('TFINAL')) {
                 if (colMap.omThr === undefined) colMap.omThr = idx;
                 if (colMap.faf === undefined) colMap.faf = idx;
@@ -502,8 +506,23 @@ export async function parseColetasFile(file: File): Promise<{
             if (/^SB[A-Z]{2}$/.test(adesStr)) icaoCounts[adesStr] = (icaoCounts[adesStr] || 0) + 1;
           }
 
+          const calcRaw = colMap.calculo !== undefined ? String(row[colMap.calculo] ?? '').trim().toUpperCase() : '';
+          const excluido = ['N', 'NAO', 'NÃO', 'NO', '0', 'FALSE', 'EXCLUIDO', 'EXCLUÍDO'].includes(calcRaw);
+          const motivoExclusao = colMap.motivo !== undefined ? String(row[colMap.motivo] ?? '').trim() : '';
+          const eventoRaw = colMap.evento !== undefined ? String(row[colMap.evento] ?? '').trim().toUpperCase() : '';
+          const evento: 'ARR' | 'DEP' | undefined =
+            eventoRaw.startsWith('ARR') || eventoRaw.startsWith('POUSO') ? 'ARR'
+              : eventoRaw.startsWith('DEP') || eventoRaw.startsWith('DECOL') ? 'DEP'
+                : (toppSec !== undefined || omThrSec !== undefined) ? 'ARR'
+                  : (topdSec !== undefined || ingressoSec !== undefined) ? 'DEP' : undefined;
+
           rows.push({
             id: `imp-${r}-${Date.now()}`,
+            evento,
+            adep: colMap.adep !== undefined ? String(row[colMap.adep] || '').trim().toUpperCase() : undefined,
+            ades: colMap.ades !== undefined ? String(row[colMap.ades] || '').trim().toUpperCase() : undefined,
+            excluido,
+            motivoExclusao: motivoExclusao || undefined,
             matricula,
             tipo,
             esteira,

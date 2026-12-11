@@ -201,7 +201,7 @@ export function ParecerTecnicoModal({
               onClick={() => setIsEditing(!isEditing)}
               className={`px-3 py-1.5 rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${
                 isEditing
-                  ? 'bg-amber-500/20 text-amber-300 border border-amber-500/40'
+                  ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40'
                   : 'bg-surface-container-high hover:bg-surface-container-highest text-on-surface'
               }`}
             >

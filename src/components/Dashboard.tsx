@@ -1825,6 +1825,7 @@ export function Dashboard({ theme, toggleTheme }: DashboardProps) {
           currentAd={ad}
           rwys={rwys}
           fafs={fafs}
+          onUpdateFlight={handleUpdateStrip}
         />
       )}
       {showTutorialModal && (
