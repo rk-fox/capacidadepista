@@ -35,7 +35,10 @@ import {
   ArrowRightLeft,
   MapPin,
   Save,
-  RefreshCcw
+  RefreshCcw,
+  ArrowUp,
+  ArrowDown,
+  ArrowUpDown
 } from 'lucide-react';
 import { Flight } from '../types';
 import { calcTopdSec, calcIngressoSec, calcCorridaSec } from '../lib/tempos';
@@ -70,6 +73,41 @@ import { parseColetasFile } from '../lib/metodologiaExport';
 import { downloadCapacidadeXlsx, AmostrasCabeceira, Amostra, ColetaExport } from '../lib/capacidadeXlsx';
 import { ParecerTecnicoModal } from './ParecerTecnicoModal';
 import { MetodologiaHelpCard } from './MetodologiaHelpCard';
+
+type ColetaSortKey =
+  | 'matricula' | 'tipo' | 'esteira' | 'runway' | 'twy'
+  | 'topp' | 'faf2' | 'faf1' | 'faf' | 'topd'
+  | 'regra' | 'situacao' | 'observacao' | 'data';
+
+/** Título de coluna clicável: crescente → decrescente → ordem original. */
+function SortableTh({ label, col, sortCol, sortDir, onSort, className = '', right = false }: {
+  label: React.ReactNode;
+  col: ColetaSortKey;
+  sortCol: ColetaSortKey | null;
+  sortDir: 'asc' | 'desc';
+  onSort: (c: ColetaSortKey) => void;
+  className?: string;
+  right?: boolean;
+}) {
+  const active = sortCol === col;
+  const Icon = !active ? ArrowUpDown : sortDir === 'asc' ? ArrowUp : ArrowDown;
+  return (
+    <th
+      className={`${className} p-0`}
+      aria-sort={active ? (sortDir === 'asc' ? 'ascending' : 'descending') : 'none'}
+    >
+      <button
+        type="button"
+        onClick={() => onSort(col)}
+        title={!active ? 'Ordenar crescente' : sortDir === 'asc' ? 'Ordenar decrescente' : 'Voltar à ordem original'}
+        className={`w-full flex items-center gap-1 py-2.5 px-3  whitespace-nowrap hover:bg-primary/10 transition-colors cursor-pointer select-none ${right ? 'justify-end' : 'justify-start'} ${active ? 'text-primary font-bold' : ''}`}
+      >
+        <span>{label}</span>
+        <Icon size={11} className={active ? 'opacity-100' : 'opacity-40'} />
+      </button>
+    </th>
+  );
+}
 
 interface MetodologiaModalProps {
   onClose: () => void;
@@ -629,6 +667,63 @@ export function MetodologiaModal({
     });
     return m;
   }, [coletas, effTimes, eventoDe, selectedFaf, activeFafDistNm]);
+
+  // Ordenação da tabela de tráfegos (clique no título: crescente → decrescente → ordem original).
+  // Só muda a ordem de exibição; não altera o cálculo.
+  const [sortCol, setSortCol] = useState<ColetaSortKey | null>(null);
+  const [sortDir, setSortDir] = useState<'asc' | 'desc'>('asc');
+  const toggleSort = useCallback((key: ColetaSortKey) => {
+    if (sortCol !== key) { setSortCol(key); setSortDir('asc'); }
+    else if (sortDir === 'asc') setSortDir('desc');
+    else setSortCol(null);
+  }, [sortCol, sortDir]);
+
+  const sortedColetas = useMemo(() => {
+    if (!sortCol) return viewColetas;
+    const wakeRank: Record<string, number> = { SUPER: 0, H: 1, M: 2, L: 3 };
+    const dateKey = (s?: string) => {
+      const m = (s || '').match(/^(\d{1,2})\/(\d{1,2})\/(\d{4})$/);
+      return m ? Number(m[3]) * 10000 + Number(m[2]) * 100 + Number(m[1]) : undefined;
+    };
+    const valueOf = (c: ColetaRow): number | string | undefined => {
+      const t = effTimes(c);
+      switch (sortCol) {
+        case 'matricula': return c.matricula;
+        case 'tipo': return c.tipo;
+        case 'esteira': return wakeRank[c.esteira];
+        case 'runway': return c.runway;
+        case 'twy': return c.twy || undefined;
+        case 'topp': return t.topp;
+        case 'faf2': return t.faf2;
+        case 'faf1': return t.faf1;
+        case 'faf': return t.faf;
+        case 'topd': return t.topd;
+        case 'regra': return c.regra || 'IFR';
+        case 'situacao':
+          return ignoredColetaIds[c.id]
+            ? `2 ${motivosExclusao[c.id] || ''}`
+            : invalidReasons[c.id] ? `1 ${invalidReasons[c.id]}` : '0 no cálculo';
+        case 'observacao': return c.observacao || undefined;
+        case 'data': return dateKey(c.data);
+      }
+    };
+    const mult = sortDir === 'asc' ? 1 : -1;
+    return viewColetas
+      .map((c, i) => ({ c, i, v: valueOf(c) }))
+      .sort((a, b) => {
+        // Vazios sempre no fim, em qualquer sentido
+        const aEmpty = a.v === undefined || a.v === '';
+        const bEmpty = b.v === undefined || b.v === '';
+        if (aEmpty || bEmpty) return aEmpty === bEmpty ? a.i - b.i : aEmpty ? 1 : -1;
+        const cmp = typeof a.v === 'number' && typeof b.v === 'number'
+          ? a.v - b.v
+          : String(a.v).localeCompare(String(b.v), 'pt-BR', { numeric: true, sensitivity: 'base' });
+        return cmp !== 0 ? cmp * mult : a.i - b.i;
+      })
+      .map(x => x.c);
+  }, [viewColetas, sortCol, sortDir, effTimes, ignoredColetaIds, motivosExclusao, invalidReasons]);
+
+  const sortProps = { sortCol, sortDir, onSort: toggleSort };
 
   // 2. PARÂMETROS EFETIVOS DAS PISTAS
   const effectiveRunways: RunwayParam[] = useMemo(() => {
@@ -1954,30 +2049,24 @@ export function MetodologiaModal({
                           />
                         </th>
                         <th className="py-2.5 px-3">#</th>
-                        <th className="py-2.5 px-3">MATRÍCULA</th>
-                        <th className="py-2.5 px-3">TIPO</th>
-                        <th className="py-2.5 px-3">ESTEIRA</th>
-                        <th className="py-2.5 px-3">RWY</th>
-                        <th className="py-2.5 px-3">TWY</th>
-                        <th className="py-2.5 px-3 text-right bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 whitespace-nowrap">TOPP (s)</th>
-                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF2' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-700 dark:text-blue-300'}`}>
-                          FAF2 (s) {selectedFaf === 'FAF2' && '★'}
-                        </th>
-                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF1' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-700 dark:text-blue-300'}`}>
-                          FAF1 (s) {selectedFaf === 'FAF1' && '★'}
-                        </th>
-                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/10 text-blue-700 dark:text-blue-400'}`}>
-                          FAF (s) {selectedFaf === 'FAF' && '★'}
-                        </th>
-                        <th className="py-2.5 px-3 text-right bg-amber-500/10 text-amber-800 dark:text-amber-400 whitespace-nowrap">TOPD (s)</th>
-                        <th className="py-2.5 px-3">REGRA</th>
-                        <th className="py-2.5 px-3">SITUAÇÃO / MOTIVO</th>
-                        <th className="py-2.5 px-3">OBSERVAÇÃO</th>
-                        <th className="py-2.5 px-3">DATA</th>
+                        <SortableTh {...sortProps} col="matricula" label="MATRÍCULA" />
+                        <SortableTh {...sortProps} col="tipo" label="TIPO" />
+                        <SortableTh {...sortProps} col="esteira" label="ESTEIRA" />
+                        <SortableTh {...sortProps} col="runway" label="RWY" />
+                        <SortableTh {...sortProps} col="twy" label="TWY" />
+                        <SortableTh {...sortProps} right col="topp" label="TOPP (s)" className="bg-emerald-500/10 text-emerald-700 dark:text-emerald-400" />
+                        <SortableTh {...sortProps} right col="faf2" label={<>FAF2 (s) {selectedFaf === 'FAF2' && '★'}</>} className={selectedFaf === 'FAF2' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-700 dark:text-blue-300'} />
+                        <SortableTh {...sortProps} right col="faf1" label={<>FAF1 (s) {selectedFaf === 'FAF1' && '★'}</>} className={selectedFaf === 'FAF1' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-700 dark:text-blue-300'} />
+                        <SortableTh {...sortProps} right col="faf" label={<>FAF (s) {selectedFaf === 'FAF' && '★'}</>} className={selectedFaf === 'FAF' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/10 text-blue-700 dark:text-blue-400'} />
+                        <SortableTh {...sortProps} right col="topd" label="TOPD (s)" className="bg-amber-500/10 text-amber-800 dark:text-amber-400" />
+                        <SortableTh {...sortProps} col="regra" label="REGRA" />
+                        <SortableTh {...sortProps} col="situacao" label="SITUAÇÃO / MOTIVO" />
+                        <SortableTh {...sortProps} col="observacao" label="OBSERVAÇÃO" />
+                        <SortableTh {...sortProps} col="data" label="DATA" />
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-outline-variant/60">
-                      {viewColetas.map((c, idx) => {
+                      {sortedColetas.map((c, idx) => {
                         const isIgnored = Boolean(ignoredColetaIds[c.id]);
                         const alerta = invalidReasons[c.id];
                         const origTopp = c.toppSec;
