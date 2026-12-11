@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, FileSpreadsheet, Download, Copy, Check, Search, Filter, RefreshCw, Trash2, AlertTriangle, Pencil } from 'lucide-react';
 import { Flight } from '../types';
 import { EditFlightModal } from './EditFlightModal';
+import { calcTopdSec } from '../lib/tempos';
 
 interface ExportModalProps {
   onClose: () => void;
@@ -84,12 +85,8 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
     const prevToCorrida = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
     const corrida = isDep ? getDiffSecs(prevToCorrida, f.corridaTime) : '';
 
-    let topd = '';
-    if (isDep && f.ingressoTime && f.corridaTime) {
-      const ingressoSecs = f.inicioTime ? Math.floor((f.ingressoTime - f.inicioTime) / 1000) : 0;
-      const corridaSecs = prevToCorrida ? Math.floor((f.corridaTime - prevToCorrida) / 1000) : 0;
-      topd = (ingressoSecs + corridaSecs).toString();
-    }
+    const topdSec = isDep ? calcTopdSec(f) : undefined;
+    const topd = topdSec !== undefined ? topdSec.toString() : '';
 
     const faf2 = isArr ? getDiffSecs(f.faf2Time, f.thrTime) : '';
     const faf1 = isArr ? getDiffSecs(f.faf1Time, f.thrTime) : '';

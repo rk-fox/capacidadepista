@@ -33,9 +33,14 @@ import {
   Printer,
   Sparkles,
   ArrowRightLeft,
-  MapPin
+  MapPin,
+  Save,
+  RefreshCcw
 } from 'lucide-react';
 import { Flight } from '../types';
+import { calcTopdSec } from '../lib/tempos';
+import { db, auth } from '../lib/firebase';
+import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import {
   WakeCategory,
   WakeMix,
@@ -126,11 +131,7 @@ function convertFlightToColeta(f: Flight): ColetaRow {
     if (prevToCorrida && f.corridaTime && f.corridaTime > prevToCorrida) {
       corridaSec = Math.round((f.corridaTime - prevToCorrida) / 1000);
     }
-    if (f.ingressoTime && f.corridaTime && f.corridaTime > f.ingressoTime) {
-      const ing = f.inicioTime ? Math.round((f.ingressoTime - f.inicioTime) / 1000) : 0;
-      const cor = prevToCorrida ? Math.round((f.corridaTime - prevToCorrida) / 1000) : 0;
-      topdSec = ing + cor;
-    }
+    topdSec = calcTopdSec(f, Math.round);
   }
 
   return {
@@ -1199,6 +1200,179 @@ export function MetodologiaModal({
     }
   }, [coletas, studyRunways.length, activeFafDistNm]);
 
+
+  // ---------------------------------------------------------------------------
+  // ESTUDO ATUAL (um único estudo salvo no Firebase em settings/estudoCapacidade)
+  // ---------------------------------------------------------------------------
+  const estudoRef = useMemo(() => doc(db, 'settings', 'estudoCapacidade'), []);
+  const [estudoCarregado, setEstudoCarregado] = useState(false);
+  const [estudoSalvoJson, setEstudoSalvoJson] = useState<string>('');
+  const [estudoInfo, setEstudoInfo] = useState<{ salvoEm?: number; salvoPor?: string } | null>(null);
+  const [salvandoEstudo, setSalvandoEstudo] = useState(false);
+
+  // Coletas importadas de planilha não existem no Firebase: vão junto com o estudo
+  const coletasImportadas = useMemo(() => coletas.filter(c => !flightIdSet.has(c.id)), [coletas, flightIdSet]);
+
+  const snapshotEstudo = useMemo(() => {
+    const snap = {
+      versao: 1,
+      icao, nomeAeroporto, sistemaPistas,
+      studyRunways, selectedFaf, fafConfigs,
+      mix: configuredBaselineMix,
+      filterActiveRwys, filterActiveTwys, filterActiveWakes,
+      coletaTimeOverrides, manualOverrides, obrasConfig,
+      radarNm, pistaManual, modoSistema,
+      coletasImportadas: coletasImportadas.map(c => ({
+        ...c,
+        excluido: Boolean(ignoredColetaIds[c.id]),
+        motivoExclusao: ignoredColetaIds[c.id] ? (motivosExclusao[c.id] || '') : ''
+      }))
+    };
+    // Firestore não aceita undefined
+    return JSON.parse(JSON.stringify(snap));
+  }, [icao, nomeAeroporto, sistemaPistas, studyRunways, selectedFaf, fafConfigs, configuredBaselineMix,
+    filterActiveRwys, filterActiveTwys, filterActiveWakes, coletaTimeOverrides, manualOverrides, obrasConfig,
+    radarNm, pistaManual, modoSistema, coletasImportadas, ignoredColetaIds, motivosExclusao]);
+  const snapshotJson = useMemo(() => JSON.stringify(snapshotEstudo), [snapshotEstudo]);
+  const estudoAlterado = estudoCarregado && snapshotJson !== estudoSalvoJson;
+
+  // Carrega o estudo salvo ao abrir
+  useEffect(() => {
+    let vivo = true;
+    getDoc(estudoRef).then(d => {
+      if (!vivo) return;
+      if (d.exists()) {
+        const e: any = d.data();
+        if (e.icao !== undefined) setIcao(e.icao);
+        if (e.nomeAeroporto !== undefined) setNomeAeroporto(e.nomeAeroporto);
+        if (e.sistemaPistas !== undefined) setSistemaPistas(e.sistemaPistas);
+        if (Array.isArray(e.studyRunways) && e.studyRunways.length) {
+          setStudyRunways(e.studyRunways);
+          setSelectedRwyId(e.studyRunways[0].id);
+        }
+        if (e.selectedFaf) setSelectedFaf(e.selectedFaf);
+        if (e.fafConfigs) setFafConfigs(e.fafConfigs);
+        if (e.mix) setConfiguredBaselineMix(e.mix);
+        if (e.filterActiveRwys) setFilterActiveRwys(e.filterActiveRwys);
+        if (e.filterActiveTwys) setFilterActiveTwys(e.filterActiveTwys);
+        if (e.filterActiveWakes) setFilterActiveWakes(e.filterActiveWakes);
+        if (e.coletaTimeOverrides) setColetaTimeOverrides(e.coletaTimeOverrides);
+        if (e.manualOverrides) setManualOverrides(e.manualOverrides);
+        if (e.obrasConfig) setObrasConfig(e.obrasConfig);
+        if (e.radarNm === 3 || e.radarNm === 5) setRadarNm(e.radarNm);
+        if (e.pistaManual) setPistaManual(e.pistaManual);
+        if (e.modoSistema) setModoSistema(e.modoSistema);
+        const imp: ColetaRow[] = Array.isArray(e.coletasImportadas) ? e.coletasImportadas : [];
+        if (imp.length) {
+          setColetas(prev => [...prev.filter(c => flightIdSet.has(c.id)), ...imp]);
+          setIgnoredColetaIds(prev => {
+            const n = { ...prev };
+            imp.forEach(c => { if (c.excluido) n[c.id] = true; });
+            return n;
+          });
+          setMotivosExclusao(prev => {
+            const n = { ...prev };
+            imp.forEach(c => { if (c.motivoExclusao) n[c.id] = c.motivoExclusao; });
+            return n;
+          });
+        }
+        setEstudoInfo({ salvoEm: e.salvoEm, salvoPor: e.salvoPor });
+      }
+      setEstudoCarregado(true);
+    }).catch(err => {
+      console.error('Falha ao carregar o estudo salvo', err);
+      setEstudoCarregado(true);
+    });
+    return () => { vivo = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Depois de aplicar o estudo carregado, a referência "salva" passa a ser o estado atual
+  const referenciaDefinida = useRef(false);
+  useEffect(() => {
+    if (estudoCarregado && !referenciaDefinida.current) {
+      const t = setTimeout(() => {
+        setEstudoSalvoJson(snapshotJson);
+        referenciaDefinida.current = true;
+      }, 300);
+      return () => clearTimeout(t);
+    }
+  }, [estudoCarregado, snapshotJson]);
+
+  const salvarEstudo = async () => {
+    const tamanho = new Blob([snapshotJson]).size;
+    if (tamanho > 900_000) {
+      alert(`O estudo ficou grande demais para salvar (${Math.round(tamanho / 1024)} KB; limite ~900 KB), provavelmente pela planilha importada. Reduza a base importada ou use as coletas do sistema.`);
+      return;
+    }
+    try {
+      setSalvandoEstudo(true);
+      const salvoEm = Date.now();
+      const salvoPor = auth.currentUser?.email || auth.currentUser?.displayName || '';
+      await setDoc(estudoRef, { ...snapshotEstudo, salvoEm, salvoPor });
+      setEstudoSalvoJson(snapshotJson);
+      setEstudoInfo({ salvoEm, salvoPor });
+    } catch (err: any) {
+      console.error(err);
+      alert(`Não foi possível salvar o estudo: ${err?.message || err}\n(Verifique as regras do Firestore para settings/estudoCapacidade.)`);
+    } finally {
+      setSalvandoEstudo(false);
+    }
+  };
+
+  const reiniciarEstudo = async () => {
+    if (!window.confirm('Reiniciar o estudo?\n\nMix, PU, cabeceiras, edições manuais, cenário 3/5 NM, obras e a planilha importada voltam ao padrão, e o estudo salvo é apagado. Os voos coletados não são apagados.')) return;
+    const reincluir = window.confirm('Marcar novamente TODOS os tráfegos para o cálculo?\n\nOK = sim, todos voltam ao cálculo.\nCancelar = manter a seleção atual (incluídos/excluídos).');
+    const ids = initialValidRwys.map(r => r.replace(/^RWY\s*/i, '')).filter(Boolean);
+    setIcao(currentAd || '');
+    setNomeAeroporto(currentAd ? getAdFullName(currentAd) : '');
+    setSistemaPistas(ids.join('/'));
+    setStudyRunways(ids.map(id => ({
+      id, name: `RWY ${id}`, pu: ids.length ? 1 / ids.length : 0, cNm: 5,
+      speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 }, speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+      topp: { SUPER: 0, H: 0, M: 0, L: 0 }, topd: { SUPER: 0, H: 0, M: 0, L: 0 }
+    })));
+    setSelectedRwyId(ids[0] || '');
+    setSelectedFaf('FAF');
+    setConfiguredBaselineMix({ super: 0, h: 0, m: 0, l: 0 });
+    setFilterActiveRwys({});
+    setFilterActiveTwys({});
+    setFilterActiveWakes({ SUPER: true, H: true, M: true, L: true });
+    setFilterOpType('ALL');
+    setSearchFilter('');
+    setManualOverrides({});
+    setColetaTimeOverrides({});
+    setObrasConfig({ distanciaArrMetros: 200, distanciaDepMetros: 200, taxiSpeedKt: 20, referenceRwyId: ids[0] || '', runwayDisplacements: {} });
+    setRadarNm(3);
+    setPistaManual({});
+    setModoSistema('INDEPENDENTES');
+    const flightColetas = (flights || []).map(convertFlightToColeta);
+    setColetas(flightColetas);
+    if (reincluir) {
+      setExcluidos(flightColetas.map(c => c.id), false);
+      setIgnoredColetaIds({});
+      setMotivosExclusao({});
+    } else {
+      setIgnoredColetaIds(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => flightIdSet.has(k))));
+      setMotivosExclusao(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => flightIdSet.has(k))));
+    }
+    try {
+      await deleteDoc(estudoRef);
+    } catch (err) {
+      console.error('Falha ao apagar o estudo salvo', err);
+    }
+    setEstudoInfo(null);
+    referenciaDefinida.current = false;
+    setEstudoCarregado(false);
+    setTimeout(() => setEstudoCarregado(true), 0);
+    setActiveTab('COLETAS');
+  };
+
+  const fecharModal = () => {
+    if (estudoAlterado && !window.confirm('Há alterações no estudo que não foram salvas. Fechar mesmo assim?')) return;
+    onClose();
+  };
+
   // Exportar XLSX no formato da planilha de cálculo (fórmulas, gráfico e bases de dados)
   const handleExportXlsx = async () => {
     const norm = (x: string) => x.toUpperCase().replace(/^RWY\s*/i, '');
@@ -1311,7 +1485,31 @@ export function MetodologiaModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap justify-end [&>button]:whitespace-nowrap">
+            {/* Estudo atual: salvar / reiniciar */}
+            <button
+              onClick={salvarEstudo}
+              disabled={salvandoEstudo || !estudoCarregado}
+              className={`relative px-3 py-1.5 border rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${estudoAlterado
+                ? 'bg-primary text-on-primary border-primary'
+                : 'bg-surface-container-high hover:bg-surface-container-highest text-primary border-outline-variant'}`}
+              title={estudoInfo?.salvoEm
+                ? `Estudo salvo em ${new Date(estudoInfo.salvoEm).toLocaleString('pt-BR')}${estudoInfo.salvoPor ? ` por ${estudoInfo.salvoPor}` : ''}`
+                : 'Salvar o estado do estudo atual (substitui o estudo salvo anteriormente)'}
+            >
+              <Save size={14} />
+              {salvandoEstudo ? 'SALVANDO...' : estudoAlterado ? 'SALVAR ESTUDO' : 'ESTUDO SALVO'}
+              {estudoAlterado && <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border-2 border-surface-container" />}
+            </button>
+            <button
+              onClick={reiniciarEstudo}
+              className="px-3 py-1.5 bg-surface-container-high hover:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-outline-variant rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Volta todos os parâmetros do estudo ao padrão e apaga o estudo salvo"
+            >
+              <RefreshCcw size={14} />
+              REINICIAR ESTUDO
+            </button>
+
             {/* Botão Importar Planilha de Coleta */}
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -1363,7 +1561,7 @@ export function MetodologiaModal({
               {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
             </button>
             <button
-              onClick={onClose}
+              onClick={fecharModal}
               className="p-1.5 text-on-surface-variant hover:text-error hover:bg-surface-container-high rounded-lg transition-colors cursor-pointer"
               title="Fechar Metodologia"
             >
