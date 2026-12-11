@@ -382,7 +382,7 @@ export async function parseColetasFile(file: File): Promise<{
               const c = colName.toUpperCase().replace(/\s+/g, ' ').trim();
               if (colMap.matricula === undefined && (c.includes('MATR') || c.includes('CALLSIGN') || c === 'ACFT' || c === 'REGMARK' || c === 'INDICATIVO')) colMap.matricula = idx;
               else if (c === 'ACTYPE' || c === 'AC_TYPE' || c === 'TIPO' || c === 'TYPE' || c === 'MODELO' || (c.includes('TIPO') && !c.includes('VOO') && !c.includes('OPERA'))) colMap.tipo = idx;
-              else if (c.includes('ESTEIRA') || c.includes('WAKE') || c.includes('TURBUL') || c === 'CAT' || c === 'WAKETURB') colMap.esteira = idx;
+              else if (c.includes('ESTEIRA') || c.includes('WAKE') || c.includes('TURBUL') || c === 'WAKETURB') colMap.esteira = idx;
               else if (c.includes('PISTA') || c.includes('RWY') || c.includes('CABECEIRA')) colMap.runway = idx;
               else if (c.includes('TAXIWAY') || c.includes('TWY') || c.includes('TAXI') || c.includes('SAIDA')) colMap.twy = idx;
               else if (c === 'TOPP' || c === 'P_LIVRE' || (c.includes('ARR') && c.includes('TEMPO')) || (c.includes('TEMPO') && !c.includes('DEP') && !c.includes('TOTAL') && !c.includes('FINAL'))) colMap.topp = idx;
@@ -455,9 +455,9 @@ export async function parseColetasFile(file: File): Promise<{
           let esteiraRaw = String(row[colMap.esteira !== undefined ? colMap.esteira : 2] || 'M').trim().toUpperCase();
 
           let esteira: WakeCategory = 'M';
-          if (esteiraRaw === 'SUPER' || esteiraRaw === 'S' || esteiraRaw === 'A') esteira = 'SUPER';
-          else if (esteiraRaw === 'H' || esteiraRaw === 'HEAVY' || esteiraRaw === 'B' || esteiraRaw === 'C') esteira = 'H';
-          else if (esteiraRaw === 'L' || esteiraRaw === 'LIGHT' || esteiraRaw === 'E') esteira = 'L';
+          if (esteiraRaw === 'SUPER' || esteiraRaw === 'S' || esteiraRaw === 'J') esteira = 'SUPER';
+          else if (esteiraRaw === 'H' || esteiraRaw === 'HEAVY') esteira = 'H';
+          else if (esteiraRaw === 'L' || esteiraRaw === 'LIGHT') esteira = 'L';
           else esteira = 'M';
 
           const runwayRaw = String(row[colMap.runway !== undefined ? colMap.runway : 3] || '').trim().toUpperCase();

@@ -225,7 +225,7 @@ function buildCalcSheet(inp: CapacidadeExportInput, sheetName: string) {
     sh.str(1, c0, `CÁLCULO DE CAPACIDADE - ${rwy.name} (${inp.radarNm} NM)`, S.title);
     sh.merge(c0, 1, c0 + 5, 1);
     sh.height(1, 20);
-    sh.str(2, c0, 'CAT', S.header);
+    sh.str(2, c0, 'ESTEIRA', S.header);
     sh.str(2, c0 + 1, 'MIX', S.header);
     sh.str(2, c0 + 2, 'VEL (kt)', S.header);
     sh.str(2, c0 + 3, 'C (NM)', S.header);

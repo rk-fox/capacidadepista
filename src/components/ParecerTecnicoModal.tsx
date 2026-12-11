@@ -617,19 +617,19 @@ export function ParecerTecnicoModal({
                     </thead>
                     <tbody className="divide-y divide-slate-400">
                       <tr>
-                        <td className="py-1 px-3 border-r border-slate-900 font-bold">SUPER (A)</td>
+                        <td className="py-1 px-3 border-r border-slate-900 font-bold">SUPER</td>
                         <td className="py-1 px-3">{(mix.super * 100).toFixed(2)} %</td>
                       </tr>
                       <tr>
-                        <td className="py-1 px-3 border-r border-slate-900 font-bold">PESADA / HEAVY (B/C)</td>
+                        <td className="py-1 px-3 border-r border-slate-900 font-bold">PESADA / HEAVY</td>
                         <td className="py-1 px-3">{(mix.h * 100).toFixed(2)} %</td>
                       </tr>
                       <tr>
-                        <td className="py-1 px-3 border-r border-slate-900 font-bold">MÉDIA / MEDIUM (D)</td>
+                        <td className="py-1 px-3 border-r border-slate-900 font-bold">MÉDIA / MEDIUM</td>
                         <td className="py-1 px-3">{(mix.m * 100).toFixed(2)} %</td>
                       </tr>
                       <tr>
-                        <td className="py-1 px-3 border-r border-slate-900 font-bold">LEVE / LIGHT (E)</td>
+                        <td className="py-1 px-3 border-r border-slate-900 font-bold">LEVE / LIGHT</td>
                         <td className="py-1 px-3">{(mix.l * 100).toFixed(2)} %</td>
                       </tr>
                     </tbody>

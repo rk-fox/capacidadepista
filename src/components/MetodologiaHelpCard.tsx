@@ -59,7 +59,7 @@ export const METODOLOGIA_HELP_DATA: Record<MetodologiaTabKey, HelpSection> = {
     subtitulo: 'Composição da frota por esteira de turbulência e distribuição direcional do uso de pistas',
     fundamentacaoMca: 'MCA 100-26 (Capítulo 4, Itens 4.2 e 4.3), ICA 100-37 (Item 4.4) e OACI Doc 8643',
     comoFunciona: [
-      'Mix de Aeronaves (pi): Classifica a frota que opera no aeródromo nas 4 categorias regulamentares de esteira de turbulência da OACI/DECEA: Super (A), Pesada / Heavy (B/C), Média / Medium (D) e Leve / Light (E). O percentual de cada categoria (pi) determina a probabilidade estatística de sequenciamento entre aeronaves líderes e seguidoras.',
+      'Mix de Aeronaves (pi): Classifica a frota que opera no aeródromo nas 4 categorias de esteira de turbulência da OACI/DECEA: Super (J), Pesada / Heavy (H), Média / Medium (M) e Leve / Light (L). O percentual de cada esteira (pi) determina a probabilidade estatística de sequenciamento entre aeronaves líderes e seguidoras.',
       'Percentual de Utilização de Pistas (PU): Determina a proporção de movimentos que ocorrem em cada cabeceira do aeródromo (por exemplo, 20% na RWY 03 e 80% na RWY 21), condicionada ao vento predominante, procedimentos ATS e perfil de saídas/chegadas.',
       'O PU atua como o fator de ponderação para o cálculo da capacidade global do sistema de pistas na etapa final.'
     ],

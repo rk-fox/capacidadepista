@@ -90,8 +90,8 @@ function convertFlightToColeta(f: Flight): ColetaRow {
   let esteira: WakeCategory = 'M';
   const w = (f.wakeTurbulence || '').toUpperCase().trim();
   if (w === 'SUPER' || w === 'S' || w === 'J') esteira = 'SUPER';
-  else if (w === 'H' || w === 'HEAVY' || w === 'B' || w === 'C') esteira = 'H';
-  else if (w === 'L' || w === 'LIGHT' || w === 'E') esteira = 'L';
+  else if (w === 'H' || w === 'HEAVY') esteira = 'H';
+  else if (w === 'L' || w === 'LIGHT') esteira = 'L';
   else esteira = 'M';
 
   const runway = (f.runway || '').trim().toUpperCase().replace(/^RWY\s*/i, '');
