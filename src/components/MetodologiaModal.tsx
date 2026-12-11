@@ -583,6 +583,26 @@ export function MetodologiaModal({
     return result;
   }, [studyRunways, filteredColetas, selectedFaf, getColetaTfinal, activeFafDistNm, fafConfigs, coletaTimeOverrides]);
 
+  // Quantidade de tempos de final (> 0) coletados por fixo, considerando os tráfegos marcados
+  const fafDataCount = useMemo(() => {
+    const n: Record<'FAF' | 'FAF1' | 'FAF2', number> = { FAF: 0, FAF1: 0, FAF2: 0 };
+    filteredColetas.forEach(c => {
+      (['FAF', 'FAF1', 'FAF2'] as const).forEach(k => {
+        const v = getColetaTfinal(c, k);
+        if (v !== undefined && v > 0) n[k]++;
+      });
+    });
+    return n;
+  }, [filteredColetas, getColetaTfinal]);
+  const fafSemDados = (k: 'FAF' | 'FAF1' | 'FAF2') => coletas.length > 0 && fafDataCount[k] === 0;
+  const escolherFaf = (k: 'FAF' | 'FAF1' | 'FAF2') => { if (!fafSemDados(k)) setSelectedFaf(k); };
+
+  useEffect(() => {
+    if (coletas.length === 0 || fafDataCount[selectedFaf] > 0) return;
+    const alt = (['FAF', 'FAF1', 'FAF2'] as const).find(k => fafDataCount[k] > 0);
+    if (alt) setSelectedFaf(alt);
+  }, [fafDataCount, selectedFaf, coletas.length]);
+
   // Tráfegos com valores inválidos (zerados ou velocidade na final fora de 60–250 kt)
   const invalidReasons = useMemo(() => {
     const m: Record<string, string> = {};
@@ -1832,17 +1852,23 @@ export function MetodologiaModal({
                       const dist = fafConfigs[fafKey]?.distNm;
                       const label = fafKey === 'FAF' ? 'FAF (OM/THR)' : fafKey;
                       const distStr = dist ? ` (${dist} NM)` : '';
+                      const semDados = fafSemDados(fafKey);
                       return (
                         <button
                           key={fafKey}
                           type="button"
-                          onClick={() => setSelectedFaf(fafKey)}
-                          className={`px-3 py-1 text-xs font-bold rounded-md transition-all cursor-pointer ${
+                          disabled={semDados}
+                          onClick={() => escolherFaf(fafKey)}
+                          className={`px-3 py-1 text-xs font-bold rounded-md transition-all ${
                             selectedFaf === fafKey
                               ? 'bg-primary text-on-primary shadow-xs font-bold'
-                              : 'text-on-surface-variant hover:text-primary'
+                              : semDados
+                                ? 'text-on-surface-variant/50 cursor-not-allowed line-through'
+                                : 'text-on-surface-variant hover:text-primary cursor-pointer'
                           }`}
-                          title={`Utilizar tempos de ${fafKey}${distStr} como TFINAL para calcular a velocidade de aproximação`}
+                          title={semDados
+                            ? `Sem tempos coletados para ${label}: não há como calcular a velocidade na final com este fixo`
+                            : `Utilizar ${fafDataCount[fafKey]} tempos de ${label}${distStr} como TFINAL para calcular a velocidade de aproximação`}
                         >
                           {label}{distStr}
                         </button>
@@ -3873,7 +3899,7 @@ export function MetodologiaModal({
                 {cfgTab === 'FAF' && (
                   <>
                     <p className="text-[11px] text-on-surface-variant">
-                      Escolha o fixo usado como referência do TFINAL. A distância dele é o <strong>C</strong> do cálculo e define a velocidade na final.
+                      Escolha o fixo usado como referência do TFINAL. A distância dele é o <strong>C</strong> do cálculo e define a velocidade na final. Só é possível usar um fixo que tenha tempos coletados nos tráfegos marcados.
                     </p>
                     <div className="rounded-lg border border-outline-variant overflow-hidden">
                       <table className="w-full text-xs font-data-mono">
@@ -3888,6 +3914,7 @@ export function MetodologiaModal({
                           {(['FAF', 'FAF1', 'FAF2'] as const).map(fKey => {
                             const cfg = fafConfigs[fKey];
                             const isSel = selectedFaf === fKey;
+                            const semDados = fafSemDados(fKey);
                             return (
                               <tr key={fKey} className={isSel ? 'bg-primary/5' : ''}>
                                 <td className="px-3 py-1.5 text-center">
@@ -3895,13 +3922,24 @@ export function MetodologiaModal({
                                     type="radio"
                                     name="fafCfg"
                                     checked={isSel}
-                                    onChange={() => setSelectedFaf(fKey)}
-                                    className="accent-primary cursor-pointer w-3.5 h-3.5"
+                                    disabled={semDados}
+                                    onChange={() => escolherFaf(fKey)}
+                                    className="accent-primary cursor-pointer disabled:cursor-not-allowed w-3.5 h-3.5"
                                   />
                                 </td>
-                                <td className="px-3 py-1.5 font-bold text-primary cursor-pointer" onClick={() => setSelectedFaf(fKey)}>
-                                  {fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}
+                                <td
+                                  className={`px-3 py-1.5 ${semDados ? 'cursor-not-allowed' : 'cursor-pointer'}`}
+                                  onClick={() => escolherFaf(fKey)}
+                                >
+                                  <span className={`font-bold ${semDados ? 'text-on-surface-variant' : 'text-primary'}`}>{fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}</span>
                                   {isSel && <span className="ml-2 px-1.5 py-px rounded text-[9px] bg-primary text-on-primary">EM USO</span>}
+                                  <span className={`block text-[10px] mt-0.5 ${semDados ? 'text-amber-800 dark:text-amber-300' : 'text-on-surface-variant'}`}>
+                                    {coletas.length === 0
+                                      ? 'sem coletas carregadas'
+                                      : semDados
+                                        ? 'sem tempos coletados: não pode ser usado'
+                                        : `${fafDataCount[fKey]} tempos coletados`}
+                                  </span>
                                 </td>
                                 <td className="px-3 py-1.5 text-right">
                                   <div className="inline-flex items-center gap-1">
