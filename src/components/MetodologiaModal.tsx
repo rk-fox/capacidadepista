@@ -2185,7 +2185,9 @@ export function MetodologiaModal({
                         Informe o mix da base oficial (amostra de 1 ano – MCA 100-26, Art. 11). O mix da amostra coletada é só referência.
                       </p>
                     </div>
-                    <span className="text-xs font-data-mono font-bold text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+                    <span className={`text-xs font-data-mono font-bold px-2 py-0.5 rounded border ${Math.abs((effectiveMix.super + effectiveMix.h + effectiveMix.m + effectiveMix.l) - 1) < 0.001
+                      ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
+                      : 'text-amber-800 dark:text-amber-300 bg-amber-500/10 border-amber-500/40'}`}>
                       SOMA: {(
                         (effectiveMix.super + effectiveMix.h + effectiveMix.m + effectiveMix.l) * 100
                       ).toFixed(1)}%
@@ -2253,46 +2255,72 @@ export function MetodologiaModal({
                     </div>
                   </div>
 
-                  <div className="space-y-3">
-                    {effectiveRunways.map(rwy => {
-                      const isManual = `pu_${rwy.id}` in manualOverrides;
-                      return (
-                        <div
-                          key={rwy.id}
-                          className={`p-3 rounded-lg border transition-all ${isManual
-                            ? 'bg-amber-500/10 border-amber-500/40 text-amber-800 dark:text-amber-200'
-                            : 'bg-surface-container-lowest border-outline-variant'
-                            }`}
-                        >
-                          <div className="flex items-center justify-between mb-1.5">
-                            <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-2">
-                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-                              {rwy.name}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              <EditableVar
-                                value={rwy.pu}
-                                autoValue={studyRunways.find(s => s.id === rwy.id)?.pu ?? rwy.pu}
-                                isManual={isManual}
-                                onChange={val => setOverride(`pu_${rwy.id}`, val)}
-                                onReset={() => setOverride(`pu_${rwy.id}`, null)}
-                                isPercentage={true}
-                                decimals={2}
-                                step={0.01}
-                              />
-                            </div>
+                  {(() => {
+                    const grupos = Array.from(new Set(studyRunways.map(r => pistaDe[r.id] || r.id)));
+                    const porPista = modoSistema === 'INDEPENDENTES' && grupos.length > 1;
+                    const soma = (g?: string) => studyRunways
+                      .filter(r => g === undefined || (pistaDe[r.id] || r.id) === g)
+                      .reduce((acc, r) => acc + r.pu * 100, 0);
+                    const somas = porPista ? grupos.map(g => ({ g, v: soma(g) })) : [{ g: '', v: soma() }];
+                    return (
+                      <div className="space-y-3">
+                        {(porPista ? grupos : ['']).map(g => (
+                          <div key={g || 'all'} className="space-y-2">
+                            {porPista && <div className="font-label-caps text-[11px] font-bold text-on-surface-variant">PISTA {g}</div>}
+                            {studyRunways.filter(r => !porPista || (pistaDe[r.id] || r.id) === g).map(rwy => (
+                              <div key={rwy.id} className="p-3 rounded-lg border bg-surface-container-lowest border-outline-variant">
+                                <div className="flex items-center justify-between mb-1.5">
+                                  <span className="font-label-caps text-xs font-bold text-primary">{rwy.name}</span>
+                                  <div className="inline-flex items-center gap-1 font-data-mono text-xs">
+                                    <input
+                                      type="number"
+                                      step={0.1}
+                                      min={0}
+                                      max={100}
+                                      value={Number((rwy.pu * 100).toFixed(2))}
+                                      onChange={e => {
+                                        setOverride(`pu_${rwy.id}`, null);
+                                        handleUpdateRunwayPu(rwy.id, parseFloat(e.target.value) || 0);
+                                      }}
+                                      className="w-20 px-2 py-1 text-right font-bold rounded border border-outline-variant bg-surface-container text-primary"
+                                    />
+                                    <span className="text-on-surface-variant">%</span>
+                                  </div>
+                                </div>
+                                <div className="w-full bg-surface-container h-2 rounded-full overflow-hidden">
+                                  <div className="bg-primary h-full rounded-full transition-all duration-300" style={{ width: `${Math.min(100, Math.max(0, rwy.pu * 100))}%` }} />
+                                </div>
+                              </div>
+                            ))}
                           </div>
-
-                          <div className="w-full bg-surface-container h-2 rounded-full overflow-hidden">
-                            <div
-                              className="bg-primary h-full rounded-full transition-all duration-300"
-                              style={{ width: `${Math.min(100, Math.max(0, rwy.pu * 100))}%` }}
-                            />
+                        ))}
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                          <div className="flex gap-1.5 flex-wrap font-data-mono text-[11px]">
+                            {somas.map(sv => {
+                              const ok = Math.abs(sv.v - 100) < 0.1;
+                              return (
+                                <span key={sv.g || 'all'} className={`px-2 py-0.5 rounded border font-bold ${ok
+                                  ? 'border-emerald-600/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                                  : 'border-amber-600/50 bg-amber-500/10 text-amber-800 dark:text-amber-300'}`}>
+                                  {sv.g ? `Pista ${sv.g}` : 'Soma'}: {sv.v.toFixed(1)}% {ok ? '✓' : '≠ 100%'}
+                                </span>
+                              );
+                            })}
                           </div>
+                          <button
+                            type="button"
+                            onClick={handleDividePuEqually}
+                            className="px-2.5 py-1 rounded-md border border-outline-variant text-[11px] font-bold text-on-surface hover:bg-surface-container-high cursor-pointer"
+                          >
+                            Dividir igualmente
+                          </button>
                         </div>
-                      );
-                    })}
-                  </div>
+                        <p className="text-[11px] text-on-surface-variant">
+                          {porPista ? 'Pistas independentes: o PU de cada pista deve somar 100%.' : 'O PU das cabeceiras deve somar 100%.'} Informe com base no uso real apurado (1 ano).
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -2993,18 +3021,14 @@ export function MetodologiaModal({
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <h3 className="font-label-caps text-sm font-bold text-primary">PISTAS E SISTEMA DE PISTAS</h3>
                   {sistemaCompleto.pistas.length > 1 && (
-                    <div className="inline-flex items-center gap-2 text-[11px] font-data-mono">
-                      <span className="font-label-caps font-bold text-on-surface-variant">PISTAS:</span>
-                      <div className="inline-flex rounded-lg border border-outline-variant bg-surface-container-lowest p-0.5">
-                        {(['INDEPENDENTES', 'DEPENDENTES'] as ModoSistema[]).map(m => (
-                          <button key={m} type="button" onClick={() => setModoSistema(m)}
-                            className={`px-2.5 py-0.5 rounded-md font-bold cursor-pointer ${modoSistema === m ? 'bg-primary text-on-primary' : 'text-on-surface-variant hover:text-on-surface'}`}
-                            title={m === 'INDEPENDENTES' ? 'Cada pista é calculada com o PU das suas cabeceiras; o sistema é a soma' : 'Uma única ponderação com todas as cabeceiras'}>
-                            {m === 'INDEPENDENTES' ? 'Independentes (soma)' : 'Dependentes (ponderação única)'}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                    <button
+                      type="button"
+                      onClick={() => { setCfgTab('RWY'); setShowConfigModal(true); }}
+                      className="text-[11px] font-data-mono text-on-surface-variant hover:text-primary cursor-pointer"
+                      title="Alterar em Configurar Aeródromo e Pistas"
+                    >
+                      Pistas <strong className="text-primary">{modoSistema === 'INDEPENDENTES' ? 'independentes (soma)' : 'dependentes (ponderação única)'}</strong> · alterar
+                    </button>
                   )}
                 </div>
                 <div className="overflow-x-auto border border-outline-variant rounded-lg">
@@ -3657,15 +3681,9 @@ export function MetodologiaModal({
       {showConfigModal && (() => {
         // Somas de PU: por pista física (pistas independentes) ou do aeródromo todo
         const grupos = Array.from(new Set(studyRunways.map(r => pistaDe[r.id] || r.id)));
-        const porPista = modoSistema === 'INDEPENDENTES' && grupos.length > 1;
-        const somaDe = (g?: string) => studyRunways
-          .filter(r => g === undefined || (pistaDe[r.id] || r.id) === g)
-          .reduce((sum, r) => sum + r.pu * 100, 0);
-        const somas = porPista ? grupos.map(g => ({ g, v: somaDe(g) })) : [{ g: 'Total', v: somaDe() }];
-        const puOk = somas.every(s => Math.abs(s.v - 100) < 0.1);
         const cfgTabs: Array<{ key: 'AD' | 'RWY' | 'FAF'; label: string; icon: React.ReactNode; alerta?: boolean }> = [
           { key: 'AD', label: 'Aeródromo', icon: <Settings size={14} /> },
-          { key: 'RWY', label: 'Cabeceiras e PU', icon: <Layers size={14} />, alerta: !puOk },
+          { key: 'RWY', label: 'Cabeceiras e pistas', icon: <Layers size={14} /> },
           { key: 'FAF', label: 'Aproximação final', icon: <MapPin size={14} /> }
         ];
         const inputCls = 'px-2.5 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest text-on-surface font-data-mono text-xs focus:outline-none focus:ring-2 focus:ring-primary/40';
@@ -3742,7 +3760,7 @@ export function MetodologiaModal({
                       />
                     </div>
                     <p className="text-[11px] text-on-surface-variant">
-                      O mix de aeronaves é informado na aba <strong>Mix &amp; PU</strong>.
+                      O mix de aeronaves e o PU das cabeceiras são informados na aba <strong>Mix &amp; PU</strong>.
                     </p>
                   </>
                 )}
@@ -3754,9 +3772,8 @@ export function MetodologiaModal({
                         <thead>
                           <tr className="bg-surface-container text-on-surface-variant font-label-caps text-[10px]">
                             <th className="text-left px-3 py-2">CABECEIRA</th>
-                            <th className="text-left px-3 py-2" title="Cabeceiras com a mesma pista são ponderadas juntas pelo PU">PISTA FÍSICA</th>
-                            <th className="text-right px-3 py-2">PU</th>
-                            <th className="w-10" />
+                            <th className="text-left px-3 py-2" title="Cabeceiras com a mesma pista física são ponderadas juntas pelo PU">PISTA FÍSICA</th>
+                            <th className="w-24" />
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-outline-variant/60">
@@ -3773,31 +3790,16 @@ export function MetodologiaModal({
                                 />
                               </td>
                               <td className="px-3 py-1.5 text-right">
-                                <div className="inline-flex items-center gap-1">
-                                  <input
-                                    type="number"
-                                    step={0.1}
-                                    min={0}
-                                    max={100}
-                                    value={Number((rwy.pu * 100).toFixed(2))}
-                                    onChange={e => handleUpdateRunwayPu(rwy.id, parseFloat(e.target.value) || 0)}
-                                    className={`${inputCls} w-20 text-right font-bold`}
-                                  />
-                                  <span className="text-on-surface-variant">%</span>
-                                </div>
-                              </td>
-                              <td className="px-2 py-1.5 text-center">
                                 <button
                                   onClick={() => handleRemoveRunway(rwy.id)}
-                                  className="p-1 hover:bg-rose-500/15 text-rose-700 dark:text-rose-400 rounded cursor-pointer"
-                                  title={`Remover ${rwy.name}`}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                                  title={`Remover a ${rwy.name} do estudo`}
                                 >
-                                  <Trash2 size={14} />
+                                  <Trash2 size={13} /> Remover
                                 </button>
                               </td>
                             </tr>
                           ))}
-                          {/* Nova cabeceira */}
                           <tr className="bg-surface-container-low/60">
                             <td className="px-3 py-1.5" colSpan={2}>
                               <input
@@ -3810,66 +3812,53 @@ export function MetodologiaModal({
                               />
                             </td>
                             <td className="px-3 py-1.5 text-right">
-                              <div className="inline-flex items-center gap-1">
-                                <input
-                                  type="number"
-                                  step={0.1}
-                                  min={0}
-                                  max={100}
-                                  placeholder="PU"
-                                  value={newRwyPu}
-                                  onChange={e => setNewRwyPu(e.target.value)}
-                                  className={`${inputCls} w-20 text-right`}
-                                />
-                                <span className="text-on-surface-variant">%</span>
-                              </div>
-                            </td>
-                            <td className="px-2 py-1.5 text-center">
                               <button
                                 onClick={handleAddRunway}
                                 disabled={!newRwyName.trim()}
-                                className="p-1 rounded bg-primary text-on-primary disabled:opacity-40 cursor-pointer"
-                                title="Adicionar cabeceira"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold bg-primary text-on-primary disabled:opacity-40 cursor-pointer"
                               >
-                                <Plus size={14} />
+                                <Plus size={13} /> Adicionar
                               </button>
                             </td>
                           </tr>
                         </tbody>
                       </table>
                     </div>
-
-                    <div className="flex items-center justify-between gap-3 flex-wrap">
-                      <div className="flex items-center gap-2 flex-wrap font-data-mono text-[11px]">
-                        {somas.map(sv => {
-                          const ok = Math.abs(sv.v - 100) < 0.1;
-                          return (
-                            <span
-                              key={sv.g}
-                              className={`px-2 py-0.5 rounded border font-bold ${ok
-                                ? 'border-emerald-600/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
-                                : 'border-amber-600/50 bg-amber-500/10 text-amber-800 dark:text-amber-300'}`}
-                            >
-                              {porPista ? `Pista ${sv.g}` : 'Soma'}: {sv.v.toFixed(1)}% {ok ? '✓' : '≠ 100%'}
-                            </span>
-                          );
-                        })}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={handleDividePuEqually}
-                        className="px-2.5 py-1 rounded-md border border-outline-variant text-[11px] font-bold text-on-surface hover:bg-surface-container-high cursor-pointer"
-                        title={porPista ? 'Divide o PU igualmente entre as cabeceiras de cada pista' : 'Divide o PU igualmente entre as cabeceiras'}
-                      >
-                        Dividir igualmente
-                      </button>
-                    </div>
                     <p className="text-[11px] text-on-surface-variant">
-                      {porPista
-                        ? 'Pistas independentes: o PU de cada pista deve somar 100% entre as suas cabeceiras.'
-                        : 'O PU das cabeceiras deve somar 100%.'}{' '}
-                      A pista física é sugerida pela cabeceira oposta; altere só se precisar.
+                      A pista física é sugerida pela cabeceira oposta (13 → 13/31); altere só se precisar.
                     </p>
+
+                    <div>
+                      <span className={labelCls}>Operação entre pistas</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          ['INDEPENDENTES', 'Independentes', 'Cada pista é calculada com o PU das suas cabeceiras. A capacidade do sistema é a soma das pistas.'],
+                          ['DEPENDENTES', 'Dependentes', 'Todas as cabeceiras entram numa única ponderação pelo PU, como se fossem uma pista só.']
+                        ] as Array<[ModoSistema, string, string]>).map(([m, titulo, desc]) => (
+                          <label
+                            key={m}
+                            className={`p-3 rounded-lg border cursor-pointer transition-colors ${modoSistema === m
+                              ? 'border-primary bg-primary/5'
+                              : 'border-outline-variant hover:border-outline'} ${grupos.length <= 1 ? 'opacity-60' : ''}`}
+                          >
+                            <div className="flex items-center gap-2 font-bold text-primary">
+                              <input
+                                type="radio"
+                                name="modoSistemaCfg"
+                                checked={modoSistema === m}
+                                onChange={() => setModoSistema(m)}
+                                className="accent-primary w-3.5 h-3.5"
+                              />
+                              {titulo}
+                            </div>
+                            <p className="text-[11px] text-on-surface-variant mt-1 leading-snug">{desc}</p>
+                          </label>
+                        ))}
+                      </div>
+                      {grupos.length <= 1 && (
+                        <p className="text-[11px] text-on-surface-variant mt-1.5">Só faz diferença com mais de uma pista física.</p>
+                      )}
+                    </div>
                   </>
                 )}
 
@@ -3885,17 +3874,12 @@ export function MetodologiaModal({
                             <th className="w-10" />
                             <th className="text-left px-3 py-2">FIXO</th>
                             <th className="text-right px-3 py-2">DISTÂNCIA C</th>
-                            <th className="text-right px-3 py-2" title="Tempo típico do fixo à cabeceira, só para conferência da velocidade">TEMPO DE REF.</th>
-                            <th className="text-right px-3 py-2">VEL. REF.</th>
                           </tr>
                         </thead>
                         <tbody className="divide-y divide-outline-variant/60">
                           {(['FAF', 'FAF1', 'FAF2'] as const).map(fKey => {
                             const cfg = fafConfigs[fKey];
                             const isSel = selectedFaf === fKey;
-                            const dist = typeof cfg.distNm === 'number' ? cfg.distNm : 0;
-                            const tempo = typeof cfg.tempoSec === 'number' ? cfg.tempoSec : 0;
-                            const v = dist > 0 && tempo > 0 ? Math.round((dist * 3600) / tempo) : null;
                             return (
                               <tr key={fKey} className={isSel ? 'bg-primary/5' : ''}>
                                 <td className="px-3 py-1.5 text-center">
@@ -3929,25 +3913,6 @@ export function MetodologiaModal({
                                     <span className="text-on-surface-variant">NM</span>
                                   </div>
                                 </td>
-                                <td className="px-3 py-1.5 text-right">
-                                  <div className="inline-flex items-center gap-1">
-                                    <input
-                                      type="number"
-                                      step={1}
-                                      min={10}
-                                      max={1200}
-                                      placeholder="—"
-                                      value={cfg.tempoSec}
-                                      onChange={e => {
-                                        const val = e.target.value === '' ? '' : parseFloat(e.target.value);
-                                        setFafConfigs(prev => ({ ...prev, [fKey]: { ...prev[fKey], tempoSec: val } }));
-                                      }}
-                                      className={`${inputCls} w-20 text-right`}
-                                    />
-                                    <span className="text-on-surface-variant">s</span>
-                                  </div>
-                                </td>
-                                <td className="px-3 py-1.5 text-right font-bold text-emerald-700 dark:text-emerald-400">{v ? `${v} kt` : '—'}</td>
                               </tr>
                             );
                           })}
