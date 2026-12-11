@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { X, FileSpreadsheet, Download, Copy, Check, Search, Filter, RefreshCw, Trash2, AlertTriangle, Pencil } from 'lucide-react';
 import { Flight } from '../types';
 import { EditFlightModal } from './EditFlightModal';
+import { calcTopdSec, calcIngressoSec, calcCorridaSec } from '../lib/tempos';
 
 interface ExportModalProps {
   onClose: () => void;
@@ -80,16 +81,14 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
         ? (f.taxiwayOut || f.taxiway || '')
         : (f.taxiway || '');
 
-    const ingresso = isDep ? getDiffSecs(f.inicioTime, f.ingressoTime) : '';
-    const prevToCorrida = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
-    const corrida = isDep ? getDiffSecs(prevToCorrida, f.corridaTime) : '';
+    // Parciais do TOPD: ingresso (início → ingresso) e corrida (ingresso → corrida, ou início → corrida)
+    const ingressoSec = isDep ? calcIngressoSec(f) : undefined;
+    const corridaSec = isDep ? calcCorridaSec(f) : undefined;
+    const ingresso = ingressoSec !== undefined ? ingressoSec.toString() : '';
+    const corrida = corridaSec !== undefined ? corridaSec.toString() : '';
 
-    let topd = '';
-    if (isDep && f.ingressoTime && f.corridaTime) {
-      const ingressoSecs = f.inicioTime ? Math.floor((f.ingressoTime - f.inicioTime) / 1000) : 0;
-      const corridaSecs = prevToCorrida ? Math.floor((f.corridaTime - prevToCorrida) / 1000) : 0;
-      topd = (ingressoSecs + corridaSecs).toString();
-    }
+    const topdSec = isDep ? calcTopdSec(f) : undefined;
+    const topd = topdSec !== undefined ? topdSec.toString() : '';
 
     const faf2 = isArr ? getDiffSecs(f.faf2Time, f.thrTime) : '';
     const faf1 = isArr ? getDiffSecs(f.faf1Time, f.thrTime) : '';
@@ -138,12 +137,12 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
   const defaultHeaders = [
     'CALLSIGN', 'REGMARK', 'EOBT', 'ELDT', 'ACTYPE', 'WAKETURB', 'ADEP', 'ADES',
     'TIPO DE VOO', 'EVENTO', 'PISTA', 'MET', 'TOPD', 'TAXIWAY', 'TFINAL', 'TFINAL6',
-    'TFINAL7', 'TFINAL8', 'TOPP', 'SID', 'IAP', 'THRspeed', 'CIA AEREA'
+    'TFINAL7', 'TFINAL8', 'TOPP', 'SID', 'IAP', 'THRspeed', 'CIA AEREA', 'CALCULO', 'MOTIVO'
   ];
 
   const detailedHeaders = [
     'Indicativo', 'Tipo', 'Esteira', 'AD', 'RWY', 'Táxi', 'Operação',
-    'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'HIRO', 'OBS'
+    'Ingresso', 'Corrida', 'TOPD', 'FAF2', 'FAF1', 'FAF', 'TOPP', 'HIRO', 'OBS', 'CALCULO', 'MOTIVO'
   ];
 
 
@@ -179,7 +178,9 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
       '',
       '',
       '',
-      ''
+      '',
+      f.excluidoCalculo ? 'N' : 'S',
+      f.motivoExclusao || ''
     ];
   };
 
@@ -189,7 +190,7 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
 
     const rows = displayedFlights.map(f => {
       if (exportFormat === 'DEFAULT') {
-        return getDefaultFormatData(f);
+        return getDefaultFormatData(f).map(v => (typeof v === 'string' && /[;"\n]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v));
       } else {
         const d = getRowData(f);
         return [
@@ -208,7 +209,9 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
           d.faf,
           d.topp,
           d.hiro,
-          `"${d.obs.replace(/"/g, '""')}"`
+          `"${d.obs.replace(/"/g, '""')}"`,
+          f.excluidoCalculo ? 'N' : 'S',
+          `"${(f.motivoExclusao || '').replace(/"/g, '""')}"`
         ];
       }
     });
@@ -239,7 +242,8 @@ export function ExportModal({ onClose, flights, currentAd, onUpdateFlight, onDel
         const d = getRowData(f);
         return [
           d.indicativo, d.tipo, d.esteira, d.ad, d.rwy, d.taxi, d.operacao,
-          d.ingresso, d.corrida, d.topd, d.faf2, d.faf1, d.faf, d.topp, d.hiro, d.obs
+          d.ingresso, d.corrida, d.topd, d.faf2, d.faf1, d.faf, d.topp, d.hiro, d.obs,
+          f.excluidoCalculo ? 'N' : 'S', f.motivoExclusao || ''
         ].join("\t");
       }
     });

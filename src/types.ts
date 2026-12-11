@@ -32,6 +32,10 @@ export interface Flight {
   hiro?: boolean;
   assignedAt?: number;
   createdAt?: number;
+  /** Desmarcado do cálculo de capacidade de pista (Metodologia MCA 100-26) */
+  excluidoCalculo?: boolean;
+  /** Justificativa da exclusão do cálculo */
+  motivoExclusao?: string;
 }
 
 export interface OperationalConfig {

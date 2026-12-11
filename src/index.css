@@ -1,5 +1,8 @@
 @import "tailwindcss";
 
+/* As variantes dark: seguem o tema do app (classe .dark no <html>), não a preferência do sistema */
+@custom-variant dark (&:where(.dark, .dark *));
+
 @theme {
   --font-data-mono: "JetBrains Mono", monospace;
   --font-label-caps: "JetBrains Mono", monospace;
@@ -75,14 +78,14 @@
     --surface-container-lowest: #040e1f;
     --surface-container-low: #111c2d;
     --surface-container: #152031;
-    --surface-container-high: #1f2a3c;
-    --surface-container-highest: #2a3548;
+    --surface-container-high: #1c2840;
+    --surface-container-highest: #2a3854;
     
     --on-surface: #d8e3fb;
-    --on-surface-variant: #8e9194; /* slightly lighter than original outline for readability */
+    --on-surface-variant: #a7b3c7; /* contraste AA sobre as superfícies escuras */
     
-    --outline: #8e9194;
-    --outline-variant: #44474a;
+    --outline: #8b97ab;
+    --outline-variant: #33415a;
     
     --primary: #ffffff;
     --on-primary: #2c3134;

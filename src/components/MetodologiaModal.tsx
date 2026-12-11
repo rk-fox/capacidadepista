@@ -33,9 +33,14 @@ import {
   Printer,
   Sparkles,
   ArrowRightLeft,
-  MapPin
+  MapPin,
+  Save,
+  RefreshCcw
 } from 'lucide-react';
 import { Flight } from '../types';
+import { calcTopdSec, calcIngressoSec, calcCorridaSec } from '../lib/tempos';
+import { db, auth } from '../lib/firebase';
+import { doc, getDoc, setDoc, deleteDoc } from 'firebase/firestore';
 import {
   WakeCategory,
   WakeMix,
@@ -47,23 +52,30 @@ import {
   DEFAULT_TIJ_DEP,
   getAdFullName,
   calculateRunway,
+  roundHalfUp,
   calculateSystemPistas,
   calculateObrasReduction,
+  BACKTRACK_PADRAO_SEC,
+  calculateSistemaCompleto,
+  buildSij,
+  defaultPistaId,
+  ModoSistema,
+  RadarSeparationNm,
   ObrasReductionConfig,
   RunwayObraDisplacement,
   RunwayOverrides,
   SystemOverrides
 } from '../lib/metodologia';
-import {
-  exportMetodologiaToXlsx,
-  parseColetasFile
-} from '../lib/metodologiaExport';
+import { parseColetasFile } from '../lib/metodologiaExport';
+import { downloadCapacidadeXlsx, AmostrasCabeceira, Amostra, ColetaExport } from '../lib/capacidadeXlsx';
 import { ParecerTecnicoModal } from './ParecerTecnicoModal';
 import { MetodologiaHelpCard } from './MetodologiaHelpCard';
 
 interface MetodologiaModalProps {
   onClose: () => void;
   flights?: Flight[];
+  /** Persiste alterações no voo (Firebase). Usado para gravar o estado incluído/excluído do cálculo. */
+  onUpdateFlight?: (id: string, field: string | Partial<Flight>, value?: any) => void;
   currentAd?: string;
   rwys?: string[];
   fafs?: string[];
@@ -78,8 +90,8 @@ function convertFlightToColeta(f: Flight): ColetaRow {
   let esteira: WakeCategory = 'M';
   const w = (f.wakeTurbulence || '').toUpperCase().trim();
   if (w === 'SUPER' || w === 'S' || w === 'J') esteira = 'SUPER';
-  else if (w === 'H' || w === 'HEAVY' || w === 'B' || w === 'C') esteira = 'H';
-  else if (w === 'L' || w === 'LIGHT' || w === 'E') esteira = 'L';
+  else if (w === 'H' || w === 'HEAVY') esteira = 'H';
+  else if (w === 'L' || w === 'LIGHT') esteira = 'L';
   else esteira = 'M';
 
   const runway = (f.runway || '').trim().toUpperCase().replace(/^RWY\s*/i, '');
@@ -112,18 +124,10 @@ function convertFlightToColeta(f: Flight): ColetaRow {
   let topdSec: number | undefined;
 
   if (isDep) {
-    if (f.inicioTime && f.ingressoTime && f.ingressoTime > f.inicioTime) {
-      ingressoSec = Math.round((f.ingressoTime - f.inicioTime) / 1000);
-    }
-    const prevToCorrida = f.reacaoTime || f.autorizacaoTime || f.ingressoTime || f.inicioTime;
-    if (prevToCorrida && f.corridaTime && f.corridaTime > prevToCorrida) {
-      corridaSec = Math.round((f.corridaTime - prevToCorrida) / 1000);
-    }
-    if (f.ingressoTime && f.corridaTime && f.corridaTime > f.ingressoTime) {
-      const ing = f.inicioTime ? Math.round((f.ingressoTime - f.inicioTime) / 1000) : 0;
-      const cor = prevToCorrida ? Math.round((f.corridaTime - prevToCorrida) / 1000) : 0;
-      topdSec = ing + cor;
-    }
+    // TOPD = corrida − início; ingresso e corrida são as parciais. Reação/autorização não entram.
+    ingressoSec = calcIngressoSec(f, Math.round);
+    corridaSec = calcCorridaSec(f, Math.round);
+    topdSec = calcTopdSec(f, Math.round);
   }
 
   return {
@@ -142,14 +146,22 @@ function convertFlightToColeta(f: Flight): ColetaRow {
     ingressoSec,
     corridaSec,
     observacao: f.observacao,
-    regra: 'IFR'
+    regra: 'IFR',
+    evento: isArr ? 'ARR' : isDep ? 'DEP' : undefined,
+    adep: f.adep,
+    ades: f.ades,
+    eobt: isDep && f.inicioTime ? new Date(f.inicioTime).toLocaleString('pt-BR').slice(0, 17).replace(',', '') : undefined,
+    eldt: isArr && f.pLivreTime ? new Date(f.pLivreTime).toLocaleString('pt-BR').slice(0, 17).replace(',', '') : undefined,
+    data: (f.inicioTime || f.pLivreTime || f.createdAt) ? new Date((f.inicioTime || f.pLivreTime || f.createdAt)!).toLocaleDateString('pt-BR') : undefined,
+    excluido: Boolean(f.excluidoCalculo),
+    motivoExclusao: f.motivoExclusao
   };
 }
 
 function EmptyRunwayState({ onImport, onConfig }: { onImport: () => void; onConfig: () => void }) {
   return (
     <div className="p-12 text-center bg-surface-container border border-outline-variant rounded-xl space-y-4">
-      <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-400">
+      <div className="w-14 h-14 mx-auto rounded-full bg-amber-500/10 border border-amber-500/30 flex items-center justify-center text-amber-800 dark:text-amber-400">
         <AlertTriangle size={28} />
       </div>
       <div>
@@ -181,7 +193,8 @@ export function MetodologiaModal({
   flights = [],
   currentAd = '',
   rwys = [],
-  fafs = []
+  fafs = [],
+  onUpdateFlight
 }: MetodologiaModalProps) {
   const [activeTab, setActiveTab] = useState<TabType>('COLETAS');
   const [isFullscreen, setIsFullscreen] = useState(false);
@@ -250,6 +263,7 @@ export function MetodologiaModal({
 
   // Modal para customizar aeródromo e cabeceiras
   const [showConfigModal, setShowConfigModal] = useState(false);
+  const [cfgTab, setCfgTab] = useState<'AD' | 'RWY' | 'FAF'>('AD');
   const [newRwyName, setNewRwyName] = useState('');
   const [newRwyPu, setNewRwyPu] = useState('');
 
@@ -305,13 +319,58 @@ export function MetodologiaModal({
   const [filterOpType, setFilterOpType] = useState<'ALL' | 'ARR' | 'DEP'>('ALL');
   const [searchFilter, setSearchFilter] = useState('');
 
-  // Voos desmarcados (ignorados do cálculo)
-  const [ignoredColetaIds, setIgnoredColetaIds] = useState<Record<string, boolean>>({});
+  // Voos desmarcados (ignorados do cálculo). O estado vem do próprio registro (Flight.excluidoCalculo
+  // ou coluna CALCULO da planilha importada) e é gravado de volta no voo quando alterado.
+  const [ignoredColetaIds, setIgnoredColetaIds] = useState<Record<string, boolean>>(() => {
+    const m: Record<string, boolean> = {};
+    (flights || []).forEach(f => { if (f.excluidoCalculo && f.id) m[f.id] = true; });
+    return m;
+  });
+  const [motivosExclusao, setMotivosExclusao] = useState<Record<string, string>>(() => {
+    const m: Record<string, string> = {};
+    (flights || []).forEach(f => { if (f.motivoExclusao && f.id) m[f.id] = f.motivoExclusao; });
+    return m;
+  });
+  const flightIdSet = useMemo(() => new Set((flights || []).map(f => f.id)), [flights]);
+
+  /** Inclui/exclui tráfegos do cálculo e grava o estado no voo (Firebase) quando o tráfego vem da coleta do sistema. */
+  const setExcluidos = useCallback((ids: string[], excluir: boolean, motivo?: string) => {
+    if (ids.length === 0) return;
+    setIgnoredColetaIds(prev => {
+      const next = { ...prev };
+      ids.forEach(id => { if (excluir) next[id] = true; else delete next[id]; });
+      return next;
+    });
+    setMotivosExclusao(prev => {
+      const next = { ...prev };
+      ids.forEach(id => { if (excluir && motivo) next[id] = motivo; else if (!excluir) delete next[id]; });
+      return next;
+    });
+    if (onUpdateFlight) {
+      ids.filter(id => flightIdSet.has(id)).forEach(id => {
+        onUpdateFlight(id, excluir
+          ? { excluidoCalculo: true, ...(motivo ? { motivoExclusao: motivo } : {}) }
+          : { excluidoCalculo: false, motivoExclusao: '' });
+      });
+    }
+  }, [onUpdateFlight, flightIdSet]);
   // Overrides manuais de tempos de voos individuais
   const [coletaTimeOverrides, setColetaTimeOverrides] = useState<Record<string, { toppSec?: number; omThrSec?: number; topdSec?: number; faf2Sec?: number; faf1Sec?: number }>>({});
 
   // Overrides manuais das variáveis: key -> valor manual (number)
   const [manualOverrides, setManualOverrides] = useState<Record<string, number>>({});
+
+  // Separação mínima radar na final (Sij = MÁX(esteira; radar)). Ao trocar, a Sij é regenerada.
+  const [radarNm, setRadarNm] = useState<RadarSeparationNm>(3);
+  const baseSij = useMemo(() => buildSij(radarNm), [radarNm]);
+  const changeRadarNm = (nm: RadarSeparationNm) => {
+    setRadarNm(nm);
+    setManualOverrides(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => !k.startsWith('sij_'))));
+  };
+
+  // Pistas físicas (agrupamento de cabeceiras) e modo de combinação do sistema
+  const [pistaManual, setPistaManual] = useState<Record<string, string>>({});
+  const [modoSistema, setModoSistema] = useState<ModoSistema>('INDEPENDENTES');
 
   // Parâmetros de Redução Devido a Obras
   const [obrasConfig, setObrasConfig] = useState<ObrasReductionConfig>(() => ({
@@ -341,15 +400,15 @@ export function MetodologiaModal({
     });
   };
 
+  // Restaura os valores automáticos (não altera a seleção de tráfegos, que é persistida no voo)
   const resetAllOverrides = () => {
     setManualOverrides({});
     setColetaTimeOverrides({});
-    setIgnoredColetaIds({});
   };
 
   const manualCount = Object.keys(manualOverrides).length +
-    Object.keys(coletaTimeOverrides).length +
-    Object.values(ignoredColetaIds).filter(Boolean).length;
+    Object.keys(coletaTimeOverrides).length;
+  const excluidosCount = coletas.filter(c => ignoredColetaIds[c.id]).length;
 
   // Lista única de taxiways presentes nas coletas
   const availableTwys = useMemo(() => {
@@ -360,77 +419,75 @@ export function MetodologiaModal({
     return Array.from(set).sort();
   }, [coletas]);
 
-  // Aplicação dos Filtros de Estudo Operacional e Voos Ignorados nas Coletas
+  // Tempos efetivos de um tráfego (com edições manuais)
+  const effTimes = useCallback((c: ColetaRow) => {
+    const ov = coletaTimeOverrides[c.id] || {};
+    return {
+      topp: ov.toppSec ?? c.toppSec,
+      topd: ov.topdSec ?? c.topdSec,
+      faf: ov.omThrSec ?? c.fafSec ?? c.omThrSec,
+      faf1: ov.faf1Sec ?? c.faf1Sec,
+      faf2: ov.faf2Sec ?? c.faf2Sec
+    };
+  }, [coletaTimeOverrides]);
+
+  const eventoDe = useCallback((c: ColetaRow): 'ARR' | 'DEP' | undefined => {
+    if (c.evento) return c.evento;
+    const t = effTimes(c);
+    if (t.topp !== undefined || t.faf !== undefined || t.faf1 !== undefined || t.faf2 !== undefined) return 'ARR';
+    if (t.topd !== undefined || c.ingressoSec !== undefined) return 'DEP';
+    return undefined;
+  }, [effTimes]);
+
+  // Tráfegos que entram no cálculo: marcados + cenário operacional (pista/TWY/esteira), com tempos editados.
+  // Busca e filtro ARR/DEP são apenas de visualização e não alteram o resultado.
   const filteredColetas = useMemo(() => {
     return coletas
       .filter(c => !ignoredColetaIds[c.id])
       .filter(c => {
-        // Filtro de Pista (Fechamento de Pista)
         if (filterActiveRwys[c.runway] === false) return false;
-
-        // Filtro de Taxiway (Fechamento de TWY)
         if (c.twy && filterActiveTwys[c.twy] === false) return false;
-
-        // Filtro de Esteira (Proibição de Esteira)
         if (!filterActiveWakes[c.esteira]) return false;
-
-        // Filtro de Operação com tempos efetivos
-        const effTopp = coletaTimeOverrides[c.id]?.toppSec ?? c.toppSec;
-        const effFaf2 = coletaTimeOverrides[c.id]?.faf2Sec ?? c.faf2Sec;
-        const effFaf1 = coletaTimeOverrides[c.id]?.faf1Sec ?? c.faf1Sec;
-        const effOmThr = coletaTimeOverrides[c.id]?.omThrSec ?? c.fafSec ?? c.omThrSec;
-        const effTopd = coletaTimeOverrides[c.id]?.topdSec ?? c.topdSec;
-
-        const isArrOp = effTopp !== undefined || effFaf2 !== undefined || effFaf1 !== undefined || effOmThr !== undefined;
-        const isDepOp = effTopd !== undefined || c.ingressoSec !== undefined;
-
-        if (filterOpType === 'ARR' && !isArrOp) return false;
-        if (filterOpType === 'DEP' && !isDepOp) return false;
-
-        // Busca textual
-        if (searchFilter.trim()) {
-          const q = searchFilter.toLowerCase();
-          const m = c.matricula.toLowerCase().includes(q) ||
-            c.tipo.toLowerCase().includes(q) ||
-            (c.observacao || '').toLowerCase().includes(q);
-          if (!m) return false;
-        }
-
         return true;
       })
-      .map(c => {
-        if (coletaTimeOverrides[c.id]) {
-          return { ...c, ...coletaTimeOverrides[c.id] };
-        }
-        return c;
-      });
-  }, [coletas, ignoredColetaIds, coletaTimeOverrides, filterActiveRwys, filterActiveTwys, filterActiveWakes, filterOpType, searchFilter]);
+      .map(c => (coletaTimeOverrides[c.id] ? { ...c, ...coletaTimeOverrides[c.id] } : c));
+  }, [coletas, ignoredColetaIds, coletaTimeOverrides, filterActiveRwys, filterActiveTwys, filterActiveWakes]);
+
+  // Lista exibida na tabela (inclui desmarcados)
+  const viewColetas = useMemo(() => {
+    const q = searchFilter.trim().toLowerCase();
+    return coletas.filter(c => {
+      const ev = eventoDe(c);
+      if (filterOpType !== 'ALL' && ev !== filterOpType) return false;
+      if (q) {
+        const m = c.matricula.toLowerCase().includes(q) ||
+          c.tipo.toLowerCase().includes(q) ||
+          (c.runway || '').toLowerCase().includes(q) ||
+          (c.data || '').toLowerCase().includes(q) ||
+          (c.observacao || '').toLowerCase().includes(q);
+        if (!m) return false;
+      }
+      return true;
+    });
+  }, [coletas, searchFilter, filterOpType, eventoDe]);
 
   // Quantidade de filtros operacionais ativos que restringem a amostra
   const hasOperationalRestrictions = useMemo(() => {
     const pistaRestrita = Object.values(filterActiveRwys).some(v => v === false);
     const twyRestrita = Object.values(filterActiveTwys).some(v => v === false);
     const esteiraRestrita = Object.values(filterActiveWakes).some(v => v === false);
-    return pistaRestrita || twyRestrita || esteiraRestrita || filterOpType !== 'ALL';
-  }, [filterActiveRwys, filterActiveTwys, filterActiveWakes, filterOpType]);
+    return pistaRestrita || twyRestrita || esteiraRestrita;
+  }, [filterActiveRwys, filterActiveTwys, filterActiveWakes]);
 
-  // 1. CÁLCULO AUTOMÁTICO DO MIX A PARTIR DAS COLETAS FILTRADAS (OU BASELINE CONFIGURADO)
-  const autoMix: WakeMix = useMemo(() => {
-    if (filteredColetas.length > 0) {
-      const counts: Record<WakeCategory, number> = { SUPER: 0, H: 0, M: 0, L: 0 };
-      filteredColetas.forEach(c => {
-        counts[c.esteira] = (counts[c.esteira] || 0) + 1;
-      });
-      const total = filteredColetas.length;
-      return {
-        super: counts.SUPER / total,
-        h: counts.H / total,
-        m: counts.M / total,
-        l: counts.L / total
-      };
-    }
-    return configuredBaselineMix;
-  }, [filteredColetas, configuredBaselineMix]);
+  // 1. MIX: sempre informado pelo usuário (base oficial anual – MCA 100-26, Art. 11).
+  // O mix da amostra é exibido apenas como referência.
+  const autoMix: WakeMix = configuredBaselineMix;
+  const sampleMix: WakeMix = useMemo(() => {
+    const counts: Record<WakeCategory, number> = { SUPER: 0, H: 0, M: 0, L: 0 };
+    filteredColetas.forEach(c => { counts[c.esteira] = (counts[c.esteira] || 0) + 1; });
+    const total = filteredColetas.length || 1;
+    return { super: counts.SUPER / total, h: counts.H / total, m: counts.M / total, l: counts.L / total };
+  }, [filteredColetas]);
 
   // Mix efetivo com possíveis overrides
   const effectiveMix: WakeMix = useMemo(() => {
@@ -511,25 +568,13 @@ export function MetodologiaModal({
         counts[w].arr = arrTfinals.length;
         counts[w].dep = depTopds.length;
 
+        // Médias arredondadas ao segundo e velocidade = ARRED(C·3600 / TFINAL médio) – igual à planilha
         const effDist = activeFafDistNm;
-        if (arrTfinals.length > 0) {
-          const meanTfin = arrTfinals.reduce((a, b) => a + b, 0) / arrTfinals.length;
-          avgTfinal[w] = meanTfin;
-          if (meanTfin > 0) {
-            const computedSpeed = Math.round((effDist * 3600) / meanTfin);
-            if (computedSpeed > 30 && computedSpeed < 350) {
-              spd[w] = computedSpeed;
-            }
-          }
-        }
-
-        if (arrTopps.length > 0) {
-          topp[w] = Math.round((arrTopps.reduce((a, b) => a + b, 0) / arrTopps.length) * 10) / 10;
-        }
-
-        if (depTopds.length > 0) {
-          topd[w] = Math.round((depTopds.reduce((a, b) => a + b, 0) / depTopds.length) * 10) / 10;
-        }
+        const mean = (v: number[]) => roundHalfUp(v.reduce((a, b) => a + b, 0) / v.length, 0);
+        avgTfinal[w] = arrTfinals.length > 0 ? mean(arrTfinals) : 0;
+        spd[w] = avgTfinal[w] > 0 ? roundHalfUp((effDist * 3600) / avgTfinal[w], 0) : 0;
+        topp[w] = arrTopps.length > 0 ? mean(arrTopps) : 0;
+        topd[w] = depTopds.length > 0 ? mean(depTopds) : 0;
       });
 
       result[rwy.id] = { speedsArr: spd, topp, topd, avgTfinal, counts };
@@ -537,6 +582,33 @@ export function MetodologiaModal({
 
     return result;
   }, [studyRunways, filteredColetas, selectedFaf, getColetaTfinal, activeFafDistNm, fafConfigs, coletaTimeOverrides]);
+
+  // Tráfegos com valores inválidos (zerados ou velocidade na final fora de 60–250 kt)
+  const invalidReasons = useMemo(() => {
+    const m: Record<string, string> = {};
+    coletas.forEach(c => {
+      const t = effTimes(c);
+      const ev = eventoDe(c);
+      const motivos: string[] = [];
+      if (ev === 'ARR') {
+        if (t.topp !== undefined && t.topp <= 0) motivos.push('TOPP zerado');
+        const tf = selectedFaf === 'FAF2' ? t.faf2 : selectedFaf === 'FAF1' ? t.faf1 : t.faf;
+        if (tf !== undefined) {
+          if (tf <= 0) motivos.push('TFINAL zerado');
+          else {
+            const v = (activeFafDistNm * 3600) / tf;
+            if (v < 60 || v > 250) motivos.push(`Vel. final ${Math.round(v)} kt`);
+          }
+        }
+        if (t.topp === undefined && tf === undefined) motivos.push('sem tempos de pouso');
+      } else if (ev === 'DEP') {
+        if (t.topd === undefined) motivos.push('sem TOPD');
+        else if (t.topd <= 0) motivos.push('TOPD zerado');
+      }
+      if (motivos.length) m[c.id] = motivos.join(', ');
+    });
+    return m;
+  }, [coletas, effTimes, eventoDe, selectedFaf, activeFafDistNm]);
 
   // 2. PARÂMETROS EFETIVOS DAS PISTAS
   const effectiveRunways: RunwayParam[] = useMemo(() => {
@@ -610,17 +682,20 @@ export function MetodologiaModal({
         speedsArr: autoP.speedsArr,
         topp: autoP.topp,
         topd: autoP.topd
-      }, autoMix);
+      }, autoMix, undefined, baseSij);
     });
-  }, [studyRunways, autoRunwayParams, autoMix]);
+  }, [studyRunways, autoRunwayParams, autoMix, baseSij]);
 
   const baseActiveRwyCalc: RunwayCalculationResult | undefined = useMemo(() => {
     return baseRunwaysCalculations.find(c => c.runwayId === selectedRwyId) || baseRunwaysCalculations[0];
   }, [baseRunwaysCalculations, selectedRwyId]);
 
-  const baseSystemResult = useMemo(() => {
-    return calculateSystemPistas(baseRunwaysCalculations);
-  }, [baseRunwaysCalculations]);
+  const baseSistemaCompleto = useMemo(() => {
+    const ids = studyRunways.map(r => r.id);
+    const pd = Object.fromEntries(ids.map(id => [id, (pistaManual[id] || '').trim() || defaultPistaId(id, ids)]));
+    return calculateSistemaCompleto(baseRunwaysCalculations, pd, modoSistema);
+  }, [baseRunwaysCalculations, studyRunways, pistaManual, modoSistema]);
+  const baseSystemResult = baseSistemaCompleto.sistema;
 
   // 3. EXECUTA OS CÁLCULOS POR PISTA (MCA 100-26 ANEXO III) COM OVERRIDES EM CASCATA
   const runwaysCalculations = useMemo(() => {
@@ -702,6 +777,21 @@ export function MetodologiaModal({
       }
       if (hasTijDep) rwyOverrides.tijDep = tijDepMatrix;
 
+      // Matriz base de decolagem (antes do TOPD)
+      const tijDepBaseMatrix: number[][] = [];
+      let hasTijDepBase = false;
+      for (let i = 0; i < 4; i++) {
+        tijDepBaseMatrix[i] = [];
+        for (let j = 0; j < 4; j++) {
+          const key = `tijDepBase_${rwy.id}_${i}_${j}`;
+          if (key in manualOverrides) {
+            tijDepBaseMatrix[i][j] = manualOverrides[key];
+            hasTijDepBase = true;
+          }
+        }
+      }
+      if (hasTijDepBase) rwyOverrides.tijDepBase = tijDepBaseMatrix;
+
       // Matriz Sijb
       const sijbMatrix: number[][] = [];
       let hasSijb = false;
@@ -745,9 +835,9 @@ export function MetodologiaModal({
         rwyOverrides.capMistaPousos = manualOverrides[`capMista_${rwy.id}`];
       }
 
-      return calculateRunway(rwy, effectiveMix, rwyOverrides);
+      return calculateRunway(rwy, effectiveMix, rwyOverrides, baseSij);
     });
-  }, [effectiveRunways, effectiveMix, manualOverrides]);
+  }, [effectiveRunways, effectiveMix, manualOverrides, baseSij]);
 
   // Resultado da pista selecionada
   const activeRwyCalc: RunwayCalculationResult | undefined = useMemo(() => {
@@ -757,30 +847,43 @@ export function MetodologiaModal({
       calculateRunway(currentRwyParam, effectiveMix);
   }, [runwaysCalculations, selectedRwyId, currentRwyParam, effectiveMix]);
 
-  // 4. EXECUTA OS CÁLCULOS DO SISTEMA GLOBAL & PARES ORDENADOS COM OVERRIDES
-  const systemResult = useMemo(() => {
-    const sysOverrides: SystemOverrides = {};
-    if ('alfabetaGlobalMin' in manualOverrides) {
-      sysOverrides.alfabetaGlobalMin = manualOverrides['alfabetaGlobalMin'];
-    }
-    if ('bufferGlobalMin' in manualOverrides) {
-      sysOverrides.bufferGlobalMin = manualOverrides['bufferGlobalMin'];
-    }
-    if ('capBalanceadaArr' in manualOverrides) {
-      sysOverrides.capBalanceadaArr = manualOverrides['capBalanceadaArr'];
-    }
-    if ('capBalanceadaDep' in manualOverrides) {
-      sysOverrides.capBalanceadaDep = manualOverrides['capBalanceadaDep'];
-    }
-    if ('cspBalanceada' in manualOverrides) {
-      sysOverrides.cspBalanceada = manualOverrides['cspBalanceada'];
-    }
-    if ('csp80Percent' in manualOverrides) {
-      sysOverrides.csp80Percent = manualOverrides['csp80Percent'];
-    }
+  // 4. PISTAS FÍSICAS E SISTEMA DE PISTAS (com overrides)
+  const pistaDe: Record<string, string> = useMemo(() => {
+    const ids = studyRunways.map(r => r.id);
+    return Object.fromEntries(ids.map(id => [id, (pistaManual[id] || '').trim() || defaultPistaId(id, ids)]));
+  }, [studyRunways, pistaManual]);
 
-    return calculateSystemPistas(runwaysCalculations, sysOverrides);
-  }, [runwaysCalculations, manualOverrides]);
+  const SYS_FIELDS: (keyof SystemOverrides)[] = ['alfabetaGlobalMin', 'bufferGlobalMin', 'capBalanceadaArr', 'capBalanceadaDep', 'cspBalanceada', 'csp80Percent'];
+  const sysOverridesFor = useCallback((prefix: string): SystemOverrides => {
+    const o: SystemOverrides = {};
+    SYS_FIELDS.forEach(f => {
+      const k = prefix ? `${prefix}:${f}` : f;
+      if (k in manualOverrides) (o as any)[f] = manualOverrides[k];
+    });
+    return o;
+  }, [manualOverrides]);
+
+  const sistemaCompleto = useMemo(() => {
+    const pistaIds = Array.from(new Set(runwaysCalculations.map(r => pistaDe[r.runwayId] || r.runwayId)));
+    const pistaOv: Record<string, SystemOverrides> = {};
+    pistaIds.forEach(p => { pistaOv[p] = sysOverridesFor(`pista_${p}`); });
+    return calculateSistemaCompleto(runwaysCalculations, pistaDe, modoSistema, pistaOv, sysOverridesFor(''));
+  }, [runwaysCalculations, pistaDe, modoSistema, sysOverridesFor]);
+
+  const systemResult = sistemaCompleto.sistema;
+
+  // Visão da aba Sistema: pista selecionada (pistas independentes) ou sistema único
+  const [selectedPistaId, setSelectedPistaId] = useState<string>('');
+  const multiPistaIndep = modoSistema === 'INDEPENDENTES' && sistemaCompleto.pistas.length > 1;
+  const viewPista = multiPistaIndep
+    ? (sistemaCompleto.pistas.find(p => p.pistaId === selectedPistaId) || sistemaCompleto.pistas[0])
+    : undefined;
+  const viewSys = viewPista ? viewPista.result : systemResult;
+  const baseViewSys = viewPista
+    ? (baseSistemaCompleto.pistas.find(p => p.pistaId === viewPista.pistaId)?.result || viewSys)
+    : baseSystemResult;
+  const viewRunways = viewPista ? runwaysCalculations.filter(r => viewPista.cabeceiras.includes(r.runwayId)) : runwaysCalculations;
+  const sysKey = (f: string) => (viewPista ? `pista_${viewPista.pistaId}:${f}` : f);
 
   // 5. CÁLCULO DE REDUÇÃO DEVIDO A OBRAS
   const obrasResult = useMemo(() => {
@@ -837,8 +940,11 @@ export function MetodologiaModal({
   // Dividir PU igualmente entre todas as cabeceiras ativas
   const handleDividePuEqually = () => {
     if (studyRunways.length === 0) return;
-    const equalPu = 1 / studyRunways.length;
-    setStudyRunways(prev => prev.map(r => ({ ...r, pu: equalPu })));
+    // Pistas independentes: divide dentro de cada pista física; senão, entre todas as cabeceiras
+    const grupo = (id: string) => (modoSistema === 'INDEPENDENTES' ? (pistaDe[id] || id) : '*');
+    const tam: Record<string, number> = {};
+    studyRunways.forEach(r => { tam[grupo(r.id)] = (tam[grupo(r.id)] || 0) + 1; });
+    setStudyRunways(prev => prev.map(r => ({ ...r, pu: 1 / tam[grupo(r.id)] })));
   };
 
   // Remover cabeceira
@@ -1004,6 +1110,15 @@ export function MetodologiaModal({
       // Substitui completamente os dados (sem somar) e limpa overrides antigos
       setColetas(result.rows);
       resetAllOverrides();
+      // Estado incluído/excluído vem da coluna CALCULO/MOTIVO da planilha importada
+      const ign: Record<string, boolean> = {};
+      const mot: Record<string, string> = {};
+      result.rows.forEach(r => {
+        if (r.excluido) ign[r.id] = true;
+        if (r.motivoExclusao) mot[r.id] = r.motivoExclusao;
+      });
+      setIgnoredColetaIds(ign);
+      setMotivosExclusao(mot);
 
       // Se detectar ICAO, atualiza código e nome completo
       if (result.detectedIcao) {
@@ -1085,17 +1200,233 @@ export function MetodologiaModal({
     }
   }, [coletas, studyRunways.length, activeFafDistNm]);
 
-  // Exportar XLSX
-  const handleExportXlsx = () => {
-    exportMetodologiaToXlsx(
-      icao,
-      nomeAeroporto,
-      effectiveMix,
-      runwaysCalculations,
-      systemResult,
-      filteredColetas,
-      obrasResult
-    );
+
+  // ---------------------------------------------------------------------------
+  // ESTUDO ATUAL (um único estudo salvo no Firebase em settings/estudoCapacidade)
+  // ---------------------------------------------------------------------------
+  const estudoRef = useMemo(() => doc(db, 'settings', 'estudoCapacidade'), []);
+  const [estudoCarregado, setEstudoCarregado] = useState(false);
+  const [estudoSalvoJson, setEstudoSalvoJson] = useState<string>('');
+  const [estudoInfo, setEstudoInfo] = useState<{ salvoEm?: number; salvoPor?: string } | null>(null);
+  const [salvandoEstudo, setSalvandoEstudo] = useState(false);
+
+  // Coletas importadas de planilha não existem no Firebase: vão junto com o estudo
+  const coletasImportadas = useMemo(() => coletas.filter(c => !flightIdSet.has(c.id)), [coletas, flightIdSet]);
+
+  const snapshotEstudo = useMemo(() => {
+    const snap = {
+      versao: 1,
+      icao, nomeAeroporto, sistemaPistas,
+      studyRunways, selectedFaf, fafConfigs,
+      mix: configuredBaselineMix,
+      filterActiveRwys, filterActiveTwys, filterActiveWakes,
+      coletaTimeOverrides, manualOverrides, obrasConfig,
+      radarNm, pistaManual, modoSistema,
+      coletasImportadas: coletasImportadas.map(c => ({
+        ...c,
+        excluido: Boolean(ignoredColetaIds[c.id]),
+        motivoExclusao: ignoredColetaIds[c.id] ? (motivosExclusao[c.id] || '') : ''
+      }))
+    };
+    // Firestore não aceita undefined
+    return JSON.parse(JSON.stringify(snap));
+  }, [icao, nomeAeroporto, sistemaPistas, studyRunways, selectedFaf, fafConfigs, configuredBaselineMix,
+    filterActiveRwys, filterActiveTwys, filterActiveWakes, coletaTimeOverrides, manualOverrides, obrasConfig,
+    radarNm, pistaManual, modoSistema, coletasImportadas, ignoredColetaIds, motivosExclusao]);
+  const snapshotJson = useMemo(() => JSON.stringify(snapshotEstudo), [snapshotEstudo]);
+  const estudoAlterado = estudoCarregado && snapshotJson !== estudoSalvoJson;
+
+  // Carrega o estudo salvo ao abrir
+  useEffect(() => {
+    let vivo = true;
+    getDoc(estudoRef).then(d => {
+      if (!vivo) return;
+      if (d.exists()) {
+        const e: any = d.data();
+        if (e.icao !== undefined) setIcao(e.icao);
+        if (e.nomeAeroporto !== undefined) setNomeAeroporto(e.nomeAeroporto);
+        if (e.sistemaPistas !== undefined) setSistemaPistas(e.sistemaPistas);
+        if (Array.isArray(e.studyRunways) && e.studyRunways.length) {
+          setStudyRunways(e.studyRunways);
+          setSelectedRwyId(e.studyRunways[0].id);
+        }
+        if (e.selectedFaf) setSelectedFaf(e.selectedFaf);
+        if (e.fafConfigs) setFafConfigs(e.fafConfigs);
+        if (e.mix) setConfiguredBaselineMix(e.mix);
+        if (e.filterActiveRwys) setFilterActiveRwys(e.filterActiveRwys);
+        if (e.filterActiveTwys) setFilterActiveTwys(e.filterActiveTwys);
+        if (e.filterActiveWakes) setFilterActiveWakes(e.filterActiveWakes);
+        if (e.coletaTimeOverrides) setColetaTimeOverrides(e.coletaTimeOverrides);
+        if (e.manualOverrides) setManualOverrides(e.manualOverrides);
+        if (e.obrasConfig) setObrasConfig(e.obrasConfig);
+        if (e.radarNm === 3 || e.radarNm === 5) setRadarNm(e.radarNm);
+        if (e.pistaManual) setPistaManual(e.pistaManual);
+        if (e.modoSistema) setModoSistema(e.modoSistema);
+        const imp: ColetaRow[] = Array.isArray(e.coletasImportadas) ? e.coletasImportadas : [];
+        if (imp.length) {
+          setColetas(prev => [...prev.filter(c => flightIdSet.has(c.id)), ...imp]);
+          setIgnoredColetaIds(prev => {
+            const n = { ...prev };
+            imp.forEach(c => { if (c.excluido) n[c.id] = true; });
+            return n;
+          });
+          setMotivosExclusao(prev => {
+            const n = { ...prev };
+            imp.forEach(c => { if (c.motivoExclusao) n[c.id] = c.motivoExclusao; });
+            return n;
+          });
+        }
+        setEstudoInfo({ salvoEm: e.salvoEm, salvoPor: e.salvoPor });
+      }
+      setEstudoCarregado(true);
+    }).catch(err => {
+      console.error('Falha ao carregar o estudo salvo', err);
+      setEstudoCarregado(true);
+    });
+    return () => { vivo = false; };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // Depois de aplicar o estudo carregado, a referência "salva" passa a ser o estado atual
+  const referenciaDefinida = useRef(false);
+  useEffect(() => {
+    if (estudoCarregado && !referenciaDefinida.current) {
+      const t = setTimeout(() => {
+        setEstudoSalvoJson(snapshotJson);
+        referenciaDefinida.current = true;
+      }, 300);
+      return () => clearTimeout(t);
+    }
+  }, [estudoCarregado, snapshotJson]);
+
+  const salvarEstudo = async () => {
+    const tamanho = new Blob([snapshotJson]).size;
+    if (tamanho > 900_000) {
+      alert(`O estudo ficou grande demais para salvar (${Math.round(tamanho / 1024)} KB; limite ~900 KB), provavelmente pela planilha importada. Reduza a base importada ou use as coletas do sistema.`);
+      return;
+    }
+    try {
+      setSalvandoEstudo(true);
+      const salvoEm = Date.now();
+      const salvoPor = auth.currentUser?.email || auth.currentUser?.displayName || '';
+      await setDoc(estudoRef, { ...snapshotEstudo, salvoEm, salvoPor });
+      setEstudoSalvoJson(snapshotJson);
+      setEstudoInfo({ salvoEm, salvoPor });
+    } catch (err: any) {
+      console.error(err);
+      alert(`Não foi possível salvar o estudo: ${err?.message || err}\n(Verifique as regras do Firestore para settings/estudoCapacidade.)`);
+    } finally {
+      setSalvandoEstudo(false);
+    }
+  };
+
+  const reiniciarEstudo = async () => {
+    if (!window.confirm('Reiniciar o estudo?\n\nMix, PU, cabeceiras, edições manuais, cenário 3/5 NM, obras e a planilha importada voltam ao padrão, e o estudo salvo é apagado. Os voos coletados não são apagados.')) return;
+    const reincluir = window.confirm('Marcar novamente TODOS os tráfegos para o cálculo?\n\nOK = sim, todos voltam ao cálculo.\nCancelar = manter a seleção atual (incluídos/excluídos).');
+    const ids = initialValidRwys.map(r => r.replace(/^RWY\s*/i, '')).filter(Boolean);
+    setIcao(currentAd || '');
+    setNomeAeroporto(currentAd ? getAdFullName(currentAd) : '');
+    setSistemaPistas(ids.join('/'));
+    setStudyRunways(ids.map(id => ({
+      id, name: `RWY ${id}`, pu: ids.length ? 1 / ids.length : 0, cNm: 5,
+      speedsArr: { SUPER: 0, H: 0, M: 0, L: 0 }, speedsDep: { SUPER: 0, H: 0, M: 0, L: 0 },
+      topp: { SUPER: 0, H: 0, M: 0, L: 0 }, topd: { SUPER: 0, H: 0, M: 0, L: 0 }
+    })));
+    setSelectedRwyId(ids[0] || '');
+    setSelectedFaf('FAF');
+    setConfiguredBaselineMix({ super: 0, h: 0, m: 0, l: 0 });
+    setFilterActiveRwys({});
+    setFilterActiveTwys({});
+    setFilterActiveWakes({ SUPER: true, H: true, M: true, L: true });
+    setFilterOpType('ALL');
+    setSearchFilter('');
+    setManualOverrides({});
+    setColetaTimeOverrides({});
+    setObrasConfig({ distanciaArrMetros: 200, distanciaDepMetros: 200, taxiSpeedKt: 20, referenceRwyId: ids[0] || '', runwayDisplacements: {} });
+    setRadarNm(3);
+    setPistaManual({});
+    setModoSistema('INDEPENDENTES');
+    const flightColetas = (flights || []).map(convertFlightToColeta);
+    setColetas(flightColetas);
+    if (reincluir) {
+      setExcluidos(flightColetas.map(c => c.id), false);
+      setIgnoredColetaIds({});
+      setMotivosExclusao({});
+    } else {
+      setIgnoredColetaIds(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => flightIdSet.has(k))));
+      setMotivosExclusao(prev => Object.fromEntries(Object.entries(prev).filter(([k]) => flightIdSet.has(k))));
+    }
+    try {
+      await deleteDoc(estudoRef);
+    } catch (err) {
+      console.error('Falha ao apagar o estudo salvo', err);
+    }
+    setEstudoInfo(null);
+    referenciaDefinida.current = false;
+    setEstudoCarregado(false);
+    setTimeout(() => setEstudoCarregado(true), 0);
+    setActiveTab('COLETAS');
+  };
+
+  const fecharModal = () => {
+    if (estudoAlterado && !window.confirm('Há alterações no estudo que não foram salvas. Fechar mesmo assim?')) return;
+    onClose();
+  };
+
+  // Exportar XLSX no formato da planilha de cálculo (fórmulas, gráfico e bases de dados)
+  const handleExportXlsx = async () => {
+    const norm = (x: string) => x.toUpperCase().replace(/^RWY\s*/i, '');
+    const amostras: Record<string, AmostrasCabeceira> = {};
+    effectiveRunways.forEach(rwy => {
+      const empty = (): Record<WakeCategory, Amostra[]> => ({ SUPER: [], H: [], M: [], L: [] });
+      const am: AmostrasCabeceira = { topp: empty(), topd: empty(), tfinal: empty() };
+      filteredColetas
+        .filter(c => norm(c.runway) === norm(rwy.id) || c.runway === rwy.name)
+        .forEach(c => {
+          const ovc = coletaTimeOverrides[c.id] || {};
+          if (c.toppSec !== undefined && c.toppSec > 0) am.topp[c.esteira].push({ v: c.toppSec, editado: ovc.toppSec !== undefined });
+          if (c.topdSec !== undefined && c.topdSec > 0) am.topd[c.esteira].push({ v: c.topdSec, editado: ovc.topdSec !== undefined });
+          const tf = getColetaTfinal(c, selectedFaf);
+          if (tf !== undefined && tf > 0) {
+            const edited = selectedFaf === 'FAF2' ? ovc.faf2Sec !== undefined : selectedFaf === 'FAF1' ? ovc.faf1Sec !== undefined : ovc.omThrSec !== undefined;
+            am.tfinal[c.esteira].push({ v: tf, editado: edited });
+          }
+        });
+      amostras[rwy.id] = am;
+    });
+
+    const coletasExport: ColetaExport[] = coletas.map(c => {
+      const ovc = coletaTimeOverrides[c.id];
+      return {
+        ...c,
+        ...(ovc ? { toppSec: ovc.toppSec ?? c.toppSec, topdSec: ovc.topdSec ?? c.topdSec, faf1Sec: ovc.faf1Sec ?? c.faf1Sec, faf2Sec: ovc.faf2Sec ?? c.faf2Sec, fafSec: ovc.omThrSec ?? c.fafSec, omThrSec: ovc.omThrSec ?? c.omThrSec } : {}),
+        incluido: !ignoredColetaIds[c.id],
+        motivo: ignoredColetaIds[c.id] ? motivosExclusao[c.id] : undefined
+      };
+    });
+
+    const fafDist = fafConfigs[selectedFaf]?.distNm;
+    try {
+      await downloadCapacidadeXlsx({
+        icao: icao || 'AD',
+        nomeAeroporto,
+        radarNm,
+        fafLabel: `${selectedFaf === 'FAF' ? 'FAF (OM/THR)' : selectedFaf}${fafDist ? ` ${fafDist} NM` : ''}`,
+        mix: effectiveMix,
+        runways: effectiveRunways,
+        results: runwaysCalculations,
+        pistaDe,
+        modo: modoSistema,
+        sistema: sistemaCompleto,
+        overrides: manualOverrides,
+        multiPistaIndep,
+        amostras,
+        coletas: coletasExport
+      });
+    } catch (err: any) {
+      console.error(err);
+      alert(`Erro ao gerar a planilha: ${err?.message || err}`);
+    }
   };
 
   return (
@@ -1124,16 +1455,16 @@ export function MetodologiaModal({
                 <h1 className="font-label-caps text-base md:text-lg font-bold tracking-wider text-on-surface">
                   METODOLOGIA DE CAPACIDADE DE PISTA
                 </h1>
-                <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-widest bg-emerald-500/10 text-emerald-400 border border-emerald-500/30">
+                <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-widest bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 border border-emerald-500/30">
                   MCA 100-26 (2025)
                 </span>
                 {manualCount > 0 && (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-widest bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-widest bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40">
                     {manualCount} {manualCount === 1 ? 'VARIÁVEL MANUAL' : 'VARIÁVEIS MANUAIS'}
                   </span>
                 )}
                 {hasOperationalRestrictions && (
-                  <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-widest bg-rose-500/20 text-rose-300 border border-rose-500/40 flex items-center gap-1">
+                  <span className="px-2 py-0.5 rounded text-[10px] font-bold tracking-widest bg-rose-500/20 text-rose-700 dark:text-rose-300 border border-rose-500/40 flex items-center gap-1">
                     <ShieldAlert size={11} /> ESTUDO OPERACIONAL ATIVO
                   </span>
                 )}
@@ -1154,7 +1485,31 @@ export function MetodologiaModal({
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex items-center gap-2 flex-wrap justify-end [&>button]:whitespace-nowrap">
+            {/* Estudo atual: salvar / reiniciar */}
+            <button
+              onClick={salvarEstudo}
+              disabled={salvandoEstudo || !estudoCarregado}
+              className={`relative px-3 py-1.5 border rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer ${estudoAlterado
+                ? 'bg-primary text-on-primary border-primary'
+                : 'bg-surface-container-high hover:bg-surface-container-highest text-primary border-outline-variant'}`}
+              title={estudoInfo?.salvoEm
+                ? `Estudo salvo em ${new Date(estudoInfo.salvoEm).toLocaleString('pt-BR')}${estudoInfo.salvoPor ? ` por ${estudoInfo.salvoPor}` : ''}`
+                : 'Salvar o estado do estudo atual (substitui o estudo salvo anteriormente)'}
+            >
+              <Save size={14} />
+              {salvandoEstudo ? 'SALVANDO...' : estudoAlterado ? 'SALVAR ESTUDO' : 'ESTUDO SALVO'}
+              {estudoAlterado && <span className="absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full bg-amber-500 border-2 border-surface-container" />}
+            </button>
+            <button
+              onClick={reiniciarEstudo}
+              className="px-3 py-1.5 bg-surface-container-high hover:bg-rose-500/15 text-rose-700 dark:text-rose-300 border border-outline-variant rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              title="Volta todos os parâmetros do estudo ao padrão e apaga o estudo salvo"
+            >
+              <RefreshCcw size={14} />
+              REINICIAR ESTUDO
+            </button>
+
             {/* Botão Importar Planilha de Coleta */}
             <button
               onClick={() => fileInputRef.current?.click()}
@@ -1169,7 +1524,7 @@ export function MetodologiaModal({
             {/* Botão Exportar XLSX Completo */}
             <button
               onClick={handleExportXlsx}
-              className="px-3 py-1.5 bg-surface-container-high hover:bg-surface-container-highest text-emerald-400 border border-outline-variant rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+              className="px-3 py-1.5 bg-surface-container-high hover:bg-surface-container-highest text-emerald-700 dark:text-emerald-400 border border-outline-variant rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
               title="Exportar planilha completa (.xlsx) com todas as abas da metodologia"
             >
               <Download size={14} />
@@ -1190,7 +1545,7 @@ export function MetodologiaModal({
             {manualCount > 0 && (
               <button
                 onClick={resetAllOverrides}
-                className="px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
+                className="px-2.5 py-1.5 bg-amber-500/10 hover:bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40 rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 transition-colors cursor-pointer"
                 title="Retornar todos os valores para o cálculo automático"
               >
                 <RotateCcw size={13} />
@@ -1206,7 +1561,7 @@ export function MetodologiaModal({
               {isFullscreen ? <Minimize2 size={18} /> : <Maximize2 size={18} />}
             </button>
             <button
-              onClick={onClose}
+              onClick={fecharModal}
               className="p-1.5 text-on-surface-variant hover:text-error hover:bg-surface-container-high rounded-lg transition-colors cursor-pointer"
               title="Fechar Metodologia"
             >
@@ -1255,7 +1610,7 @@ export function MetodologiaModal({
           <TabButton
             active={activeTab === 'OBRAS'}
             onClick={() => setActiveTab('OBRAS')}
-            icon={<Construction size={15} className="text-amber-400" />}
+            icon={<Construction size={15} className="text-amber-800 dark:text-amber-400" />}
             label="REDUÇÃO DEVIDO A OBRAS"
             badge={runwaysCalculations.length > 0 ? `ΔCSP=-${obrasResult.perdaCapacidadeTotal}` : '-'}
           />
@@ -1269,16 +1624,16 @@ export function MetodologiaModal({
         </nav>
 
         {effectiveRunways.length === 0 && (
-          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2.5 flex items-center justify-between text-xs font-data-mono text-amber-200 shrink-0">
+          <div className="bg-amber-500/15 border-b border-amber-500/30 px-4 py-2.5 flex items-center justify-between text-xs font-data-mono text-amber-800 dark:text-amber-200 shrink-0">
             <div className="flex items-center gap-2">
-              <AlertTriangle size={15} className="text-amber-400 shrink-0" />
+              <AlertTriangle size={15} className="text-amber-800 dark:text-amber-400 shrink-0" />
               <span>
                 <strong>Atenção: Nenhuma cabeceira configurada ou detectada.</strong> Importe uma planilha de coletas ou use &quot;Configurar Aeródromo e Pistas&quot; para cadastrar as pistas reais. Nenhum dado fictício é injetado.
               </span>
             </div>
             <button
               onClick={() => setShowConfigModal(true)}
-              className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-100 rounded border border-amber-500/40 text-[11px] font-bold cursor-pointer"
+              className="px-2.5 py-1 bg-amber-500/20 hover:bg-amber-500/30 text-amber-800 dark:text-amber-100 rounded border border-amber-500/40 text-[11px] font-bold cursor-pointer"
             >
               Configurar Pistas
             </button>
@@ -1332,7 +1687,7 @@ export function MetodologiaModal({
                         setFilterOpType('ALL');
                         setSearchFilter('');
                       }}
-                      className="text-xs text-amber-400 hover:text-amber-300 font-label-caps flex items-center gap-1 cursor-pointer"
+                      className="text-xs text-amber-800 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 font-label-caps flex items-center gap-1 cursor-pointer"
                     >
                       <RotateCcw size={12} />
                       LIMPAR TODOS OS FILTROS
@@ -1358,8 +1713,8 @@ export function MetodologiaModal({
                               })
                             }
                             className={`px-2.5 py-1 rounded text-xs font-bold border transition-colors flex items-center gap-1.5 cursor-pointer ${active
-                              ? 'bg-emerald-500/20 text-emerald-300 border-emerald-500/40'
-                              : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
+                              ? 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border-emerald-500/40'
+                              : 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40 line-through'
                               }`}
                           >
                             {active ? <CheckSquare size={13} /> : <Square size={13} />}
@@ -1388,7 +1743,7 @@ export function MetodologiaModal({
                             }
                             className={`px-2 py-0.5 rounded text-[11px] font-bold border transition-colors cursor-pointer ${active
                               ? 'bg-surface-container text-on-surface border-outline-variant'
-                              : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
+                              : 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40 line-through'
                               }`}
                           >
                             TWY {twy}
@@ -1416,7 +1771,7 @@ export function MetodologiaModal({
                             }
                             className={`px-2 py-1 rounded text-xs font-bold border transition-colors cursor-pointer ${active
                               ? 'bg-primary/20 text-primary border-primary/40'
-                              : 'bg-rose-500/20 text-rose-300 border-rose-500/40 line-through'
+                              : 'bg-rose-500/20 text-rose-700 dark:text-rose-300 border-rose-500/40 line-through'
                               }`}
                           >
                             {w}
@@ -1495,15 +1850,45 @@ export function MetodologiaModal({
               <div className="bg-surface-container border border-outline-variant rounded-xl overflow-hidden shadow-sm">
                 <div className="px-4 py-2.5 bg-surface-container-high border-b border-outline-variant flex items-center justify-between text-xs font-data-mono">
                   <span className="text-on-surface-variant">
-                    Mostrando <strong>{filteredColetas.length}</strong> de <strong>{coletas.length}</strong> registros
+                    Exibindo <strong>{viewColetas.length}</strong> de <strong>{coletas.length}</strong> · no cálculo <strong className="text-emerald-700 dark:text-emerald-400">{filteredColetas.length}</strong> · desmarcados <strong className="text-rose-700 dark:text-rose-400">{excluidosCount}</strong>
+                    {Object.keys(invalidReasons).length > 0 && (
+                      <> · com alerta <strong className="text-amber-700 dark:text-amber-400">{Object.keys(invalidReasons).length}</strong></>
+                    )}
                   </span>
-                  <input
-                    type="text"
-                    placeholder="Filtrar matrícula ou tipo..."
-                    value={searchFilter}
-                    onChange={e => setSearchFilter(e.target.value)}
-                    className="px-2.5 py-1 text-xs font-data-mono rounded border border-outline-variant bg-surface-container-lowest text-on-surface"
-                  />
+                  <div className="flex items-center gap-1.5 flex-wrap">
+                    <button
+                      onClick={() => setExcluidos(viewColetas.map(c => c.id), false)}
+                      className="px-2 py-1 rounded border border-emerald-600/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300 font-bold cursor-pointer hover:bg-emerald-500/20"
+                      title="Marca para o cálculo todos os tráfegos exibidos (respeita busca e filtro ARR/DEP)"
+                    >Incluir exibidos</button>
+                    <button
+                      onClick={() => {
+                        const motivo = window.prompt('Motivo da exclusão (opcional):', '');
+                        if (motivo === null) return;
+                        setExcluidos(viewColetas.map(c => c.id), true, motivo || undefined);
+                      }}
+                      className="px-2 py-1 rounded border border-rose-600/40 bg-rose-500/10 text-rose-800 dark:text-rose-300 font-bold cursor-pointer hover:bg-rose-500/20"
+                      title="Desmarca do cálculo todos os tráfegos exibidos"
+                    >Excluir exibidos</button>
+                    {Object.keys(invalidReasons).length > 0 && (
+                      <button
+                        onClick={() => {
+                          Object.entries(invalidReasons).forEach(([id, r]) => {
+                            if (!ignoredColetaIds[id]) setExcluidos([id], true, `Valor inválido: ${r}`);
+                          });
+                        }}
+                        className="px-2 py-1 rounded border border-amber-600/50 bg-amber-500/10 text-amber-800 dark:text-amber-300 font-bold cursor-pointer hover:bg-amber-500/20"
+                        title="Desmarca os tráfegos com alerta, registrando o motivo"
+                      >Excluir com alerta</button>
+                    )}
+                    <input
+                      type="text"
+                      placeholder="Buscar matrícula, tipo, RWY, data..."
+                      value={searchFilter}
+                      onChange={e => setSearchFilter(e.target.value)}
+                      className="px-2.5 py-1 text-xs font-data-mono rounded border border-outline-variant bg-surface-container-lowest text-on-surface"
+                    />
+                  </div>
                 </div>
 
                 {coletas.length === 0 ? (
@@ -1525,32 +1910,42 @@ export function MetodologiaModal({
                   <table className="w-full text-left border-collapse text-xs font-data-mono">
                     <thead className="sticky top-0 bg-surface-container-high z-10 border-b border-outline-variant font-label-caps text-[11px] text-on-surface-variant">
                       <tr>
-                        <th className="py-2.5 px-2 text-center" title="Marcar/Desmarcar voo para incluir no cálculo">CALC</th>
+                        <th className="py-2.5 px-2 text-center" title="Marcar/Desmarcar todos os exibidos">
+                          <input
+                            type="checkbox"
+                            className="cursor-pointer accent-emerald-600 w-3.5 h-3.5"
+                            checked={viewColetas.length > 0 && viewColetas.every(c => !ignoredColetaIds[c.id])}
+                            ref={el => { if (el) el.indeterminate = viewColetas.some(c => ignoredColetaIds[c.id]) && viewColetas.some(c => !ignoredColetaIds[c.id]); }}
+                            onChange={e => setExcluidos(viewColetas.map(c => c.id), !e.target.checked)}
+                          />
+                        </th>
                         <th className="py-2.5 px-3">#</th>
                         <th className="py-2.5 px-3">MATRÍCULA</th>
                         <th className="py-2.5 px-3">TIPO</th>
                         <th className="py-2.5 px-3">ESTEIRA</th>
                         <th className="py-2.5 px-3">RWY</th>
                         <th className="py-2.5 px-3">TWY</th>
-                        <th className="py-2.5 px-3 text-right bg-emerald-500/10 text-emerald-400 whitespace-nowrap">TOPP (s)</th>
-                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF2' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
+                        <th className="py-2.5 px-3 text-right bg-emerald-500/10 text-emerald-700 dark:text-emerald-400 whitespace-nowrap">TOPP (s)</th>
+                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF2' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-700 dark:text-blue-300'}`}>
                           FAF2 (s) {selectedFaf === 'FAF2' && '★'}
                         </th>
-                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF1' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-300'}`}>
+                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF1' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/5 text-blue-700 dark:text-blue-300'}`}>
                           FAF1 (s) {selectedFaf === 'FAF1' && '★'}
                         </th>
-                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/10 text-blue-400'}`}>
+                        <th className={`py-2.5 px-3 text-right whitespace-nowrap ${selectedFaf === 'FAF' ? 'bg-primary/20 text-primary font-bold border-b-2 border-primary' : 'bg-blue-500/10 text-blue-700 dark:text-blue-400'}`}>
                           FAF (s) {selectedFaf === 'FAF' && '★'}
                         </th>
-                        <th className="py-2.5 px-3 text-right bg-amber-500/10 text-amber-400 whitespace-nowrap">TOPD (s)</th>
+                        <th className="py-2.5 px-3 text-right bg-amber-500/10 text-amber-800 dark:text-amber-400 whitespace-nowrap">TOPD (s)</th>
                         <th className="py-2.5 px-3">REGRA</th>
+                        <th className="py-2.5 px-3">SITUAÇÃO / MOTIVO</th>
                         <th className="py-2.5 px-3">OBSERVAÇÃO</th>
                         <th className="py-2.5 px-3">DATA</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-outline-variant/60">
-                      {filteredColetas.map((c, idx) => {
+                      {viewColetas.map((c, idx) => {
                         const isIgnored = Boolean(ignoredColetaIds[c.id]);
+                        const alerta = invalidReasons[c.id];
                         const origTopp = c.toppSec;
                         const origOmThr = c.omThrSec;
                         const origTopd = c.topdSec;
@@ -1566,20 +1961,15 @@ export function MetodologiaModal({
                         return (
                           <tr
                             key={c.id}
-                            className={`hover:bg-surface-container-high/30 transition-opacity ${isIgnored ? 'opacity-35 bg-surface-container-lowest/80' : ''
+                            className={`hover:bg-surface-container-high/30 transition-opacity ${isIgnored ? 'opacity-50 bg-surface-container-lowest/80' : ''
                               }`}
                           >
                             <td className="py-2 px-2 text-center">
                               <input
                                 type="checkbox"
                                 checked={!isIgnored}
-                                onChange={() =>
-                                  setIgnoredColetaIds(prev => ({
-                                    ...prev,
-                                    [c.id]: !prev[c.id]
-                                  }))
-                                }
-                                className="cursor-pointer accent-emerald-500 w-3.5 h-3.5 rounded"
+                                onChange={() => setExcluidos([c.id], !isIgnored)}
+                                className="cursor-pointer accent-emerald-600 w-3.5 h-3.5 rounded"
                                 title={
                                   isIgnored
                                     ? 'Voo desmarcado. Clique para incluir novamente no cálculo.'
@@ -1588,19 +1978,19 @@ export function MetodologiaModal({
                               />
                             </td>
                             <td className="py-2 px-3 text-on-surface-variant">{idx + 1}</td>
-                            <td className={`py-2 px-3 font-bold ${isIgnored ? 'line-through text-slate-500' : 'text-primary'}`}>
+                            <td className={`py-2 px-3 font-bold ${isIgnored ? 'line-through text-on-surface-variant' : 'text-primary'}`}>
                               {c.matricula}
                             </td>
                             <td className="py-2 px-3 font-semibold">{c.tipo}</td>
                             <td className="py-2 px-3">
                               <span
                                 className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${c.esteira === 'H'
-                                  ? 'bg-amber-500/20 text-amber-300'
+                                  ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300'
                                   : c.esteira === 'M'
-                                    ? 'bg-blue-500/20 text-blue-300'
+                                    ? 'bg-blue-500/20 text-blue-700 dark:text-blue-300'
                                     : c.esteira === 'SUPER'
-                                      ? 'bg-purple-500/20 text-purple-300'
-                                      : 'bg-emerald-500/20 text-emerald-300'
+                                      ? 'bg-purple-500/20 text-purple-700 dark:text-purple-300'
+                                      : 'bg-emerald-500/20 text-emerald-700 dark:text-emerald-300'
                                   }`}
                               >
                                 {c.esteira}
@@ -1744,6 +2134,27 @@ export function MetodologiaModal({
                               />
                             </td>
                             <td className="py-2 px-3 text-on-surface-variant">{c.regra || 'IFR'}</td>
+                            <td className="py-1 px-3 min-w-[180px]">
+                              {alerta && (
+                                <span className="inline-flex items-center gap-1 text-[10px] font-bold text-amber-800 dark:text-amber-300 bg-amber-500/15 border border-amber-500/40 rounded px-1.5 py-0.5 mr-1" title={alerta}>
+                                  <AlertTriangle size={10} /> {alerta}
+                                </span>
+                              )}
+                              {isIgnored ? (
+                                <input
+                                  type="text"
+                                  defaultValue={motivosExclusao[c.id] || ''}
+                                  placeholder="motivo da exclusão"
+                                  onBlur={e => {
+                                    const v = e.target.value.trim();
+                                    if (v !== (motivosExclusao[c.id] || '')) setExcluidos([c.id], true, v);
+                                  }}
+                                  className="w-full mt-0.5 px-1.5 py-0.5 text-[11px] rounded border border-rose-500/40 bg-rose-500/5 text-on-surface"
+                                />
+                              ) : !alerta ? (
+                                <span className="text-[10px] font-bold text-emerald-700 dark:text-emerald-400">no cálculo</span>
+                              ) : null}
+                            </td>
                             <td className="py-2 px-3 text-on-surface-variant truncate max-w-[200px]" title={c.observacao}>
                               {c.observacao || '-'}
                             </td>
@@ -1768,13 +2179,15 @@ export function MetodologiaModal({
                     <div>
                       <h3 className="font-label-caps text-sm font-bold text-primary flex items-center gap-2">
                         <Layers size={16} />
-                        MÉDIA ARITMÉTICA - MIX DE AERONAVES
+                        MIX DE AERONAVES (INFORMADO)
                       </h3>
                       <p className="text-[11px] text-on-surface-variant font-body-md">
-                        Distribuição percentual da frota por esteira de turbulência
+                        Informe o mix da base oficial (amostra de 1 ano – MCA 100-26, Art. 11). O mix da amostra coletada é só referência.
                       </p>
                     </div>
-                    <span className="text-xs font-data-mono font-bold text-emerald-400 bg-emerald-500/10 px-2 py-0.5 rounded border border-emerald-500/30">
+                    <span className={`text-xs font-data-mono font-bold px-2 py-0.5 rounded border ${Math.abs((effectiveMix.super + effectiveMix.h + effectiveMix.m + effectiveMix.l) - 1) < 0.001
+                      ? 'text-emerald-700 dark:text-emerald-400 bg-emerald-500/10 border-emerald-500/30'
+                      : 'text-amber-800 dark:text-amber-300 bg-amber-500/10 border-amber-500/40'}`}>
                       SOMA: {(
                         (effectiveMix.super + effectiveMix.h + effectiveMix.m + effectiveMix.l) * 100
                       ).toFixed(1)}%
@@ -1786,11 +2199,9 @@ export function MetodologiaModal({
                       <thead>
                         <tr className="border-b border-outline-variant text-[11px] font-label-caps text-on-surface-variant bg-surface-container-high/40">
                           <th className="py-2.5 px-3">ESTEIRA</th>
-                          <th className="py-2.5 px-3">CAT</th>
                           <th className="py-2.5 px-3">AMOSTRAS</th>
-                          <th className="py-2.5 px-3 text-right">CALCULADO</th>
-                          <th className="py-2.5 px-3 text-right">EFETIVO</th>
-                          <th className="py-2.5 px-3 text-center">RESET</th>
+                          <th className="py-2.5 px-3 text-right">MIX DA AMOSTRA (ref.)</th>
+                          <th className="py-2.5 px-3 text-right">MIX INFORMADO</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-outline-variant/60 font-data-mono text-xs">
@@ -1803,31 +2214,25 @@ export function MetodologiaModal({
                           return (
                             <tr key={w} className="hover:bg-surface-container-high/30">
                               <td className="py-2.5 px-3 font-bold text-primary">{w}</td>
-                              <td className="py-2.5 px-3 font-semibold">{w === 'SUPER' ? 'A' : w === 'H' ? 'B/C' : w === 'M' ? 'D' : 'E'}</td>
                               <td className="py-2.5 px-3 text-on-surface-variant">{count}</td>
-                              <td className="py-2.5 px-3 text-right text-on-surface-variant">{(autoVal * 100).toFixed(2)}%</td>
+                              <td className="py-2.5 px-3 text-right text-on-surface-variant">{(sampleMix[w.toLowerCase() as keyof WakeMix] * 100).toFixed(2)}%</td>
                               <td className="py-2.5 px-3 text-right">
-                                <EditableVar
-                                  value={effectiveVal}
-                                  autoValue={autoVal}
-                                  isManual={isManual}
-                                  onChange={val => setOverride(`mix_${w.toLowerCase()}`, val)}
-                                  onReset={() => setOverride(`mix_${w.toLowerCase()}`, null)}
-                                  isPercentage={true}
-                                  decimals={2}
-                                  step={0.01}
-                                />
-                              </td>
-                              <td className="py-2.5 px-3 text-center">
-                                {isManual && (
-                                  <button
-                                    onClick={() => setOverride(`mix_${w.toLowerCase()}`, null)}
-                                    className="p-1 hover:bg-surface-container-highest rounded text-amber-400 cursor-pointer"
-                                    title="Voltar ao automático (ou clique direito no valor)"
-                                  >
-                                    <RotateCcw size={12} />
-                                  </button>
-                                )}
+                                <div className="inline-flex items-center gap-1">
+                                  <input
+                                    type="number"
+                                    step={0.1}
+                                    min={0}
+                                    max={100}
+                                    value={Number((effectiveVal * 100).toFixed(2))}
+                                    onChange={e => {
+                                      const v = Math.max(0, Math.min(100, parseFloat(e.target.value) || 0)) / 100;
+                                      setOverride(`mix_${w.toLowerCase()}`, null);
+                                      setConfiguredBaselineMix(prev => ({ ...prev, [w.toLowerCase()]: v }));
+                                    }}
+                                    className="w-24 px-2 py-1 text-right font-bold rounded border border-outline-variant bg-surface-container-lowest text-primary"
+                                  />
+                                  <span className="text-on-surface-variant">%</span>
+                                </div>
                               </td>
                             </tr>
                           );
@@ -1850,46 +2255,72 @@ export function MetodologiaModal({
                     </div>
                   </div>
 
-                  <div className="space-y-3">
-                    {effectiveRunways.map(rwy => {
-                      const isManual = `pu_${rwy.id}` in manualOverrides;
-                      return (
-                        <div
-                          key={rwy.id}
-                          className={`p-3 rounded-lg border transition-all ${isManual
-                            ? 'bg-amber-500/10 border-amber-500/40 text-amber-200'
-                            : 'bg-surface-container-lowest border-outline-variant'
-                            }`}
-                        >
-                          <div className="flex items-center justify-between mb-1.5">
-                            <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-2">
-                              <span className="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
-                              {rwy.name}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              <EditableVar
-                                value={rwy.pu}
-                                autoValue={studyRunways.find(s => s.id === rwy.id)?.pu ?? rwy.pu}
-                                isManual={isManual}
-                                onChange={val => setOverride(`pu_${rwy.id}`, val)}
-                                onReset={() => setOverride(`pu_${rwy.id}`, null)}
-                                isPercentage={true}
-                                decimals={2}
-                                step={0.01}
-                              />
-                            </div>
+                  {(() => {
+                    const grupos = Array.from(new Set(studyRunways.map(r => pistaDe[r.id] || r.id)));
+                    const porPista = modoSistema === 'INDEPENDENTES' && grupos.length > 1;
+                    const soma = (g?: string) => studyRunways
+                      .filter(r => g === undefined || (pistaDe[r.id] || r.id) === g)
+                      .reduce((acc, r) => acc + r.pu * 100, 0);
+                    const somas = porPista ? grupos.map(g => ({ g, v: soma(g) })) : [{ g: '', v: soma() }];
+                    return (
+                      <div className="space-y-3">
+                        {(porPista ? grupos : ['']).map(g => (
+                          <div key={g || 'all'} className="space-y-2">
+                            {porPista && <div className="font-label-caps text-[11px] font-bold text-on-surface-variant">PISTA {g}</div>}
+                            {studyRunways.filter(r => !porPista || (pistaDe[r.id] || r.id) === g).map(rwy => (
+                              <div key={rwy.id} className="p-3 rounded-lg border bg-surface-container-lowest border-outline-variant">
+                                <div className="flex items-center justify-between mb-1.5">
+                                  <span className="font-label-caps text-xs font-bold text-primary">{rwy.name}</span>
+                                  <div className="inline-flex items-center gap-1 font-data-mono text-xs">
+                                    <input
+                                      type="number"
+                                      step={0.1}
+                                      min={0}
+                                      max={100}
+                                      value={Number((rwy.pu * 100).toFixed(2))}
+                                      onChange={e => {
+                                        setOverride(`pu_${rwy.id}`, null);
+                                        handleUpdateRunwayPu(rwy.id, parseFloat(e.target.value) || 0);
+                                      }}
+                                      className="w-20 px-2 py-1 text-right font-bold rounded border border-outline-variant bg-surface-container text-primary"
+                                    />
+                                    <span className="text-on-surface-variant">%</span>
+                                  </div>
+                                </div>
+                                <div className="w-full bg-surface-container h-2 rounded-full overflow-hidden">
+                                  <div className="bg-primary h-full rounded-full transition-all duration-300" style={{ width: `${Math.min(100, Math.max(0, rwy.pu * 100))}%` }} />
+                                </div>
+                              </div>
+                            ))}
                           </div>
-
-                          <div className="w-full bg-surface-container h-2 rounded-full overflow-hidden">
-                            <div
-                              className="bg-primary h-full rounded-full transition-all duration-300"
-                              style={{ width: `${Math.min(100, Math.max(0, rwy.pu * 100))}%` }}
-                            />
+                        ))}
+                        <div className="flex items-center justify-between gap-2 flex-wrap pt-1">
+                          <div className="flex gap-1.5 flex-wrap font-data-mono text-[11px]">
+                            {somas.map(sv => {
+                              const ok = Math.abs(sv.v - 100) < 0.1;
+                              return (
+                                <span key={sv.g || 'all'} className={`px-2 py-0.5 rounded border font-bold ${ok
+                                  ? 'border-emerald-600/40 bg-emerald-500/10 text-emerald-800 dark:text-emerald-300'
+                                  : 'border-amber-600/50 bg-amber-500/10 text-amber-800 dark:text-amber-300'}`}>
+                                  {sv.g ? `Pista ${sv.g}` : 'Soma'}: {sv.v.toFixed(1)}% {ok ? '✓' : '≠ 100%'}
+                                </span>
+                              );
+                            })}
                           </div>
+                          <button
+                            type="button"
+                            onClick={handleDividePuEqually}
+                            className="px-2.5 py-1 rounded-md border border-outline-variant text-[11px] font-bold text-on-surface hover:bg-surface-container-high cursor-pointer"
+                          >
+                            Dividir igualmente
+                          </button>
                         </div>
-                      );
-                    })}
-                  </div>
+                        <p className="text-[11px] text-on-surface-variant">
+                          {porPista ? 'Pistas independentes: o PU de cada pista deve somar 100%.' : 'O PU das cabeceiras deve somar 100%.'} Informe com base no uso real apurado (1 ano).
+                        </p>
+                      </div>
+                    );
+                  })()}
                 </div>
               </div>
             </div>
@@ -1930,7 +2361,7 @@ export function MetodologiaModal({
                   </button>
                 </div>
                 <div className="text-xs font-data-mono text-on-surface-variant flex items-center gap-2">
-                  <span className="px-2 py-0.5 bg-surface-container-lowest rounded border border-outline-variant text-emerald-400 font-bold">
+                  <span className="px-2 py-0.5 bg-surface-container-lowest rounded border border-outline-variant text-emerald-700 dark:text-emerald-400 font-bold">
                     C = {currentRwyParam.cNm} NM
                   </span>
                   <span className="px-2 py-0.5 bg-surface-container-lowest rounded border border-outline-variant text-primary font-bold">
@@ -2042,7 +2473,7 @@ export function MetodologiaModal({
                   <div className="flex flex-col sm:flex-row sm:items-center justify-between px-2 gap-2">
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
-                        <span className="font-bold text-emerald-400">C - COMPRIMENTO DE APROXIMAÇÃO FINAL:</span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-400">C - COMPRIMENTO DE APROXIMAÇÃO FINAL:</span>
                         <div className="inline-flex rounded-md border border-emerald-500/40 bg-surface-container-high/60 p-0.5">
                           {(['FAF', 'FAF1', 'FAF2'] as const).map(fKey => (
                             <button
@@ -2052,7 +2483,7 @@ export function MetodologiaModal({
                               className={`px-2 py-0.5 text-[10px] font-bold rounded cursor-pointer transition-colors ${
                                 selectedFaf === fKey
                                   ? 'bg-emerald-500 text-white shadow-xs'
-                                  : 'text-on-surface-variant hover:text-emerald-300'
+                                  : 'text-on-surface-variant hover:text-emerald-700 dark:hover:text-emerald-300'
                               }`}
                               title={`Calcular velocidades na aproximação a partir de ${fKey}`}
                             >
@@ -2078,7 +2509,7 @@ export function MetodologiaModal({
                   </div>
                   <div className="flex items-center justify-between px-2 md:border-l border-emerald-500/20">
                     <div>
-                      <span className="font-bold text-emerald-400">Vm - VELOCIDADE MÉDIA PONDERADA:</span>
+                      <span className="font-bold text-emerald-700 dark:text-emerald-400">Vm - VELOCIDADE MÉDIA PONDERADA:</span>
                       <span className="text-[10px] text-on-surface-variant block">Média ponderada na aproximação: Σ(pi · Vi)</span>
                     </div>
                     <EditableVar
@@ -2143,10 +2574,10 @@ export function MetodologiaModal({
 
                   <div className="border border-outline-variant bg-surface-container-low rounded-xl p-4 shadow-sm space-y-3">
                     <div className="flex items-center justify-between pb-2 border-b border-outline-variant">
-                      <h3 className="font-label-caps text-xs font-bold text-purple-400 flex items-center gap-1.5">
+                      <h3 className="font-label-caps text-xs font-bold text-purple-700 dark:text-purple-400 flex items-center gap-1.5">
                         <TrendingUp size={14} /> BUFFER 2A1D DA CABECEIRA ({currentRwyParam.name})
                       </h3>
-                      <span className="text-xs font-data-mono font-bold text-purple-300">
+                      <span className="text-xs font-data-mono font-bold text-purple-700 dark:text-purple-300">
                         b = {activeRwyCalc.bMin.toFixed(2)} min
                       </span>
                     </div>
@@ -2162,11 +2593,11 @@ export function MetodologiaModal({
                       </div>
                       <div className="flex justify-between items-center py-1 border-b border-outline-variant/60">
                         <span className="text-on-surface-variant">Buffer 2A1D (b = Sb - max(α, β)):</span>
-                        <span className="font-bold text-purple-400">{activeRwyCalc.bMin.toFixed(2)} min ({activeRwyCalc.bSec.toFixed(1)}s)</span>
+                        <span className="font-bold text-purple-700 dark:text-purple-400">{activeRwyCalc.bMin.toFixed(2)} min ({activeRwyCalc.bSec.toFixed(1)}s)</span>
                       </div>
                       <div className="flex justify-between items-center py-1.5 bg-emerald-500/10 px-2.5 rounded border border-emerald-500/30">
-                        <span className="font-bold text-emerald-300 text-[11px]">Capacidade Mista de Pousos (A = 60 / (α + b)):</span>
-                        <span className="font-bold text-emerald-200 text-sm">{activeRwyCalc.capMistaPousos} pousos/h</span>
+                        <span className="font-bold text-emerald-700 dark:text-emerald-300 text-[11px]">Capacidade Mista de Pousos (A = 60 / (MÁX(α; β) + b)):</span>
+                        <span className="font-bold text-emerald-800 dark:text-emerald-200 text-sm">{activeRwyCalc.capMistaPousos} pousos/h</span>
                       </div>
                     </div>
                   </div>
@@ -2204,11 +2635,11 @@ export function MetodologiaModal({
                 </div>
 
                 <div className="flex items-center gap-4 text-xs font-data-mono">
-                  <span className="text-emerald-400 font-bold">
-                    α = {activeRwyCalc.alphaSec.toFixed(2)}s ({activeRwyCalc.alphaMin.toFixed(2)} min) → A = {activeRwyCalc.capArrHora}
+                  <span className="text-emerald-700 dark:text-emerald-400 font-bold">
+                    α = {activeRwyCalc.alphaSec.toFixed(0)}s ({activeRwyCalc.alphaMin.toFixed(2)} min) → A = {activeRwyCalc.capArrHora}
                   </span>
-                  <span className="text-amber-400 font-bold">
-                    β = {activeRwyCalc.betaSec.toFixed(2)}s ({activeRwyCalc.betaMin.toFixed(2)} min) → D = {activeRwyCalc.capDepHora}
+                  <span className="text-amber-800 dark:text-amber-400 font-bold">
+                    β = {activeRwyCalc.betaSec.toFixed(0)}s ({activeRwyCalc.betaMin.toFixed(2)} min) → D = {activeRwyCalc.capDepHora}
                   </span>
                 </div>
               </div>
@@ -2218,15 +2649,18 @@ export function MetodologiaModal({
                 {/* BLOCO CÁLCULO DO α */}
                 <div className="bg-surface-container border border-outline-variant rounded-xl p-4 shadow-sm space-y-4">
                   <div className="text-center pb-2 border-b border-outline-variant">
-                    <h3 className="font-label-caps text-sm font-bold text-emerald-400">
+                    <h3 className="font-label-caps text-sm font-bold text-emerald-700 dark:text-emerald-400">
                       CÁLCULO DO α ({activeRwyCalc.runwayName})
                     </h3>
                   </div>
 
                   <div>
-                    <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Sij (Separação Mínima em Milhas Náuticas - Editável célula a célula):
-                    </span>
+                    <div className="flex items-center justify-between gap-2 mb-1 flex-wrap">
+                      <span className="font-label-caps text-[11px] text-on-surface-variant font-bold">
+                        Sij (NM) = MÁX(esteira; mínimo radar) – editável célula a célula:
+                      </span>
+                      <RadarToggle value={radarNm} onChange={changeRadarNm} />
+                    </div>
                     <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
@@ -2291,13 +2725,13 @@ export function MetodologiaModal({
 
                   <div className="pt-2 text-xs font-data-mono">
                     <div className="flex border border-outline-variant rounded-lg overflow-hidden">
-                      <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-emerald-400 text-lg">
+                      <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-emerald-700 dark:text-emerald-400 text-lg">
                         α
                       </div>
                       <div className="p-2 flex-1 bg-surface-container-high/40 text-on-surface font-bold space-y-1">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] text-on-surface-variant">α (segundos):</span>
-                          <span className="text-xs font-bold text-emerald-300">{(activeRwyCalc.alphaMin * 60).toFixed(1)}s</span>
+                          <span className="text-xs font-bold text-emerald-700 dark:text-emerald-300">{(activeRwyCalc.alphaMin * 60).toFixed(1)}s</span>
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] text-on-surface-variant">α (minutos):</span>
@@ -2316,7 +2750,7 @@ export function MetodologiaModal({
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-primary text-xs font-label-caps">
                         A (CAP. EXCLUSIVA)
                       </div>
-                      <div className="bg-emerald-500/20 px-3 py-2 flex items-center justify-center font-bold text-emerald-300 text-lg font-data-mono">
+                      <div className="bg-emerald-500/20 px-3 py-2 flex items-center justify-center font-bold text-emerald-700 dark:text-emerald-300 text-lg font-data-mono">
                         <EditableVar
                           value={activeRwyCalc.capArrHora}
                           autoValue={baseActiveRwyCalc.capArrHora}
@@ -2335,20 +2769,33 @@ export function MetodologiaModal({
                 {/* BLOCO CÁLCULO DO β */}
                 <div className="bg-surface-container border border-outline-variant rounded-xl p-4 shadow-sm space-y-4">
                   <div className="text-center pb-2 border-b border-outline-variant">
-                    <h3 className="font-label-caps text-sm font-bold text-amber-400">
+                    <h3 className="font-label-caps text-sm font-bold text-amber-800 dark:text-amber-400">
                       CÁLCULO DO β ({activeRwyCalc.runwayName})
                     </h3>
                   </div>
 
                   <div>
                     <span className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                      Sij DEP (Separação ICA 100-37 em segundos):
+                      Tij base de decolagem (s) – MCA 3.2 / Doc 4444 / ICA 100-37 – editável:
                     </span>
-                    <MatrixTable
+                    <EditableMatrixTable
                       headers={WAKE_ORDER}
                       rows={WAKE_ORDER}
-                      data={DEFAULT_TIJ_DEP}
-                      format={val => val.toFixed(0)}
+                      data={WAKE_ORDER.map((_, i) => WAKE_ORDER.map((__, j) => {
+                        const k = `tijDepBase_${currentRwyParam.id}_${i}_${j}`;
+                        return k in manualOverrides ? manualOverrides[k] : DEFAULT_TIJ_DEP[i][j];
+                      }))}
+                      autoData={DEFAULT_TIJ_DEP}
+                      manualKeys={Object.fromEntries(
+                        WAKE_ORDER.flatMap((_, i) =>
+                          WAKE_ORDER.map((__, j) => [`${i}_${j}`, `tijDepBase_${currentRwyParam.id}_${i}_${j}` in manualOverrides])
+                        )
+                      )}
+                      onChangeCell={(i, j, val) => setOverride(`tijDepBase_${currentRwyParam.id}_${i}_${j}`, val)}
+                      onResetCell={(i, j) => setOverride(`tijDepBase_${currentRwyParam.id}_${i}_${j}`, null)}
+                      formatDecimals={0}
+                      unit="s"
+                      step={10}
                     />
                   </div>
 
@@ -2398,13 +2845,13 @@ export function MetodologiaModal({
 
                   <div className="pt-2 text-xs font-data-mono">
                     <div className="flex border border-outline-variant rounded-lg overflow-hidden">
-                      <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-amber-400 text-lg">
+                      <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-amber-800 dark:text-amber-400 text-lg">
                         β
                       </div>
                       <div className="p-2 flex-1 bg-surface-container-high/40 text-on-surface font-bold space-y-1">
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] text-on-surface-variant">β (segundos):</span>
-                          <span className="text-xs font-bold text-amber-300">{(activeRwyCalc.betaMin * 60).toFixed(1)}s</span>
+                          <span className="text-xs font-bold text-amber-800 dark:text-amber-300">{(activeRwyCalc.betaMin * 60).toFixed(1)}s</span>
                         </div>
                         <div className="flex items-center justify-between">
                           <span className="text-[10px] text-on-surface-variant">β (minutos):</span>
@@ -2423,7 +2870,7 @@ export function MetodologiaModal({
                       <div className="bg-surface-container-high px-3 py-2 flex items-center justify-center font-bold text-primary text-xs font-label-caps">
                         D (CAP. EXCLUSIVA)
                       </div>
-                      <div className="bg-amber-500/20 px-3 py-2 flex items-center justify-center font-bold text-amber-300 text-lg font-data-mono">
+                      <div className="bg-amber-500/20 px-3 py-2 flex items-center justify-center font-bold text-amber-800 dark:text-amber-300 text-lg font-data-mono">
                         <EditableVar
                           value={activeRwyCalc.capDepHora}
                           autoValue={baseActiveRwyCalc.capDepHora}
@@ -2469,7 +2916,7 @@ export function MetodologiaModal({
                     </button>
                   ))}
                 </div>
-                <div className="text-xs font-data-mono text-purple-400 font-bold">
+                <div className="text-xs font-data-mono text-purple-700 dark:text-purple-400 font-bold">
                   Buffer b = {activeRwyCalc.bMin.toFixed(2)} min ({activeRwyCalc.bSec.toFixed(1)}s)
                 </div>
               </div>
@@ -2477,7 +2924,7 @@ export function MetodologiaModal({
               {/* BLOCO CÁLCULOS 2A1D */}
               <div className="bg-surface-container border border-outline-variant rounded-xl p-5 shadow-sm space-y-4">
                 <div className="flex items-center justify-between pb-3 border-b border-outline-variant">
-                  <h3 className="font-label-caps text-sm font-bold text-purple-400 flex items-center gap-2">
+                  <h3 className="font-label-caps text-sm font-bold text-purple-700 dark:text-purple-400 flex items-center gap-2">
                     <Activity size={16} />
                     CÁLCULOS DO BUFFER 2A1D ({activeRwyCalc.runwayName})
                   </h3>
@@ -2540,7 +2987,7 @@ export function MetodologiaModal({
                       />
                     </div>
                     <div className="flex justify-between items-center py-1 border-b border-outline-variant">
-                      <span className="text-on-surface-variant">Buffer 2A1D (b = Sb - α):</span>
+                      <span className="text-on-surface-variant">Buffer 2A1D (b = Sb − MÁX(α; β)):</span>
                       <EditableVar
                         value={activeRwyCalc.bMin}
                         autoValue={baseActiveRwyCalc.bMin}
@@ -2552,8 +2999,8 @@ export function MetodologiaModal({
                         step={0.05}
                       />
                     </div>
-                    <div className="flex justify-between items-center py-2 bg-emerald-500/10 px-3 rounded text-emerald-300 font-bold text-sm">
-                      <span>Capacidade 2A1D Pousos (A = 60 / (α + b)):</span>
+                    <div className="flex justify-between items-center py-2 bg-emerald-500/10 px-3 rounded text-emerald-700 dark:text-emerald-300 font-bold text-sm">
+                      <span>Capacidade 2A1D Pousos (A = 60 / (MÁX(α; β) + b)):</span>
                       <EditableVar
                         value={activeRwyCalc.capMistaPousos}
                         autoValue={baseActiveRwyCalc.capMistaPousos}
@@ -2569,6 +3016,72 @@ export function MetodologiaModal({
                 </div>
               </div>
 
+              {/* Pistas físicas e modo do sistema */}
+              <div className="bg-surface-container border border-outline-variant rounded-xl p-4 shadow-sm space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-3">
+                  <h3 className="font-label-caps text-sm font-bold text-primary">PISTAS E SISTEMA DE PISTAS</h3>
+                  {sistemaCompleto.pistas.length > 1 && (
+                    <button
+                      type="button"
+                      onClick={() => { setCfgTab('RWY'); setShowConfigModal(true); }}
+                      className="text-[11px] font-data-mono text-on-surface-variant hover:text-primary cursor-pointer"
+                      title="Alterar em Configurar Aeródromo e Pistas"
+                    >
+                      Pistas <strong className="text-primary">{modoSistema === 'INDEPENDENTES' ? 'independentes (soma)' : 'dependentes (ponderação única)'}</strong> · alterar
+                    </button>
+                  )}
+                </div>
+                <div className="overflow-x-auto border border-outline-variant rounded-lg">
+                  <table className="w-full text-center border-collapse text-xs font-data-mono">
+                    <thead>
+                      <tr className="bg-surface-container-high text-on-surface-variant font-label-caps text-[11px] border-b border-outline-variant">
+                        <th className="py-2 px-3 text-left">PISTA</th>
+                        <th className="py-2 px-3">CABECEIRAS (PU)</th>
+                        <th className="py-2 px-3">alfabeta</th>
+                        <th className="py-2 px-3">buffer</th>
+                        <th className="py-2 px-3">A</th>
+                        <th className="py-2 px-3">D</th>
+                        <th className="py-2 px-3">CSP</th>
+                        <th className="py-2 px-3">80%</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-outline-variant/60">
+                      {sistemaCompleto.pistas.map(p => (
+                        <tr key={p.pistaId}
+                          onClick={() => setSelectedPistaId(p.pistaId)}
+                          className={`cursor-pointer hover:bg-surface-container-high/40 ${viewPista?.pistaId === p.pistaId ? 'bg-primary/10' : ''}`}>
+                          <td className="py-2 px-3 text-left font-bold text-primary">PISTA {p.pistaId}</td>
+                          <td className="py-2 px-3">{p.cabeceiras.map(c => `${c} (${((runwaysCalculations.find(r => r.runwayId === c)?.pu || 0) * 100).toFixed(0)}%)`).join(' · ')}</td>
+                          <td className="py-2 px-3">{p.result.alfabetaGlobalMin.toFixed(2)}</td>
+                          <td className="py-2 px-3">{p.result.bufferGlobalMin.toFixed(2)}</td>
+                          <td className="py-2 px-3 font-bold">{p.result.capBalanceadaArr}</td>
+                          <td className="py-2 px-3 font-bold">{p.result.capBalanceadaDep}</td>
+                          <td className="py-2 px-3 font-bold">{p.result.cspBalanceada}</td>
+                          <td className="py-2 px-3">{p.result.csp80Percent}</td>
+                        </tr>
+                      ))}
+                      {sistemaCompleto.pistas.length > 1 && (
+                        <tr className="bg-surface-container-high font-bold border-t border-outline-variant">
+                          <td className="py-2 px-3 text-left">SISTEMA</td>
+                          <td className="py-2 px-3 text-[11px] text-on-surface-variant">{modoSistema === 'INDEPENDENTES' ? 'soma das pistas' : 'ponderação única'}</td>
+                          <td className="py-2 px-3">{modoSistema === 'DEPENDENTES' ? systemResult.alfabetaGlobalMin.toFixed(2) : '—'}</td>
+                          <td className="py-2 px-3">{modoSistema === 'DEPENDENTES' ? systemResult.bufferGlobalMin.toFixed(2) : '—'}</td>
+                          <td className="py-2 px-3">{systemResult.capBalanceadaArr}</td>
+                          <td className="py-2 px-3">{systemResult.capBalanceadaDep}</td>
+                          <td className="py-2 px-3 text-primary">{systemResult.cspBalanceada}</td>
+                          <td className="py-2 px-3">{systemResult.csp80Percent}</td>
+                        </tr>
+                      )}
+                    </tbody>
+                  </table>
+                </div>
+                {multiPistaIndep && (
+                  <p className="text-[11px] text-on-surface-variant font-data-mono">
+                    Detalhamento abaixo: <strong>PISTA {viewPista?.pistaId}</strong> (clique em uma linha para trocar). As cabeceiras são agrupadas pela oposta; ajuste em Configurar Aeródromo e Pistas.
+                  </p>
+                )}
+              </div>
+
               <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                 <div className="bg-surface-container border border-outline-variant rounded-xl p-5 shadow-sm space-y-4">
                   <h3 className="font-label-caps text-base font-bold text-primary">
@@ -2580,42 +3093,42 @@ export function MetodologiaModal({
                       <thead>
                         <tr className="bg-surface-container-high text-on-surface-variant font-label-caps text-[11px] border-b border-outline-variant">
                           <th className="py-2 px-3 text-left">PISTA</th>
-                          <th className="py-2 px-3">alfa (min)</th>
+                          <th className="py-2 px-3">MÁX(α; β) (min)</th>
                           <th className="py-2 px-3">PU</th>
                           <th className="py-2 px-3">buffer (min)</th>
                         </tr>
                       </thead>
                       <tbody className="divide-y divide-outline-variant/60">
-                        {runwaysCalculations.map(r => (
+                        {viewRunways.map(r => (
                           <tr key={r.runwayId} className="hover:bg-surface-container-high/30">
                             <td className="py-2.5 px-3 text-left font-bold text-primary">{r.runwayName}</td>
-                            <td className="py-2.5 px-3">{r.alphaMin.toFixed(2)}</td>
-                            <td className="py-2.5 px-3 font-semibold text-emerald-400">{(r.pu * 100).toFixed(0)}%</td>
-                            <td className="py-2.5 px-3 text-purple-300">{r.bMin.toFixed(2)}</td>
+                            <td className="py-2.5 px-3">{Math.max(r.alphaMin, r.betaMin).toFixed(2)}</td>
+                            <td className="py-2.5 px-3 font-semibold text-emerald-700 dark:text-emerald-400">{(r.pu * 100).toFixed(0)}%</td>
+                            <td className="py-2.5 px-3 text-purple-700 dark:text-purple-300">{r.bMin.toFixed(2)}</td>
                           </tr>
                         ))}
                         <tr className="bg-surface-container-high font-bold border-t border-outline-variant">
                           <td className="py-2 px-3 text-left">alfabeta / buffer</td>
-                          <td className="py-1 px-3 text-emerald-400">
+                          <td className="py-1 px-3 text-emerald-700 dark:text-emerald-400">
                             <EditableVar
-                              value={systemResult.alphaGlobalMin}
-                              autoValue={baseSystemResult.alphaGlobalMin}
-                              isManual={'alfabetaGlobalMin' in manualOverrides}
-                              onChange={val => setOverride('alfabetaGlobalMin', val)}
-                              onReset={() => setOverride('alfabetaGlobalMin', null)}
+                              value={viewSys.alphaGlobalMin}
+                              autoValue={baseViewSys.alphaGlobalMin}
+                              isManual={sysKey('alfabetaGlobalMin') in manualOverrides}
+                              onChange={val => setOverride(sysKey('alfabetaGlobalMin'), val)}
+                              onReset={() => setOverride(sysKey('alfabetaGlobalMin'), null)}
                               unit="min"
                               decimals={2}
                               step={0.05}
                             />
                           </td>
                           <td className="py-2 px-3">100%</td>
-                          <td className="py-1 px-3 text-purple-300">
+                          <td className="py-1 px-3 text-purple-700 dark:text-purple-300">
                             <EditableVar
-                              value={systemResult.bGlobalMin}
-                              autoValue={baseSystemResult.bGlobalMin}
-                              isManual={'bufferGlobalMin' in manualOverrides}
-                              onChange={val => setOverride('bufferGlobalMin', val)}
-                              onReset={() => setOverride('bufferGlobalMin', null)}
+                              value={viewSys.bGlobalMin}
+                              autoValue={baseViewSys.bGlobalMin}
+                              isManual={sysKey('bufferGlobalMin') in manualOverrides}
+                              onChange={val => setOverride(sysKey('bufferGlobalMin'), val)}
+                              onReset={() => setOverride(sysKey('bufferGlobalMin'), null)}
                               unit="min"
                               decimals={2}
                               step={0.05}
@@ -2628,7 +3141,7 @@ export function MetodologiaModal({
 
                   <div className="p-3 bg-surface-container-lowest rounded-lg border border-outline-variant font-data-mono text-xs flex justify-between items-center">
                     <span className="text-on-surface-variant font-bold">Capacidade Balanceada A:</span>
-                    <span className="text-lg font-bold text-emerald-400">{systemResult.capBalanceadaArr} pousos/h</span>
+                    <span className="text-lg font-bold text-emerald-700 dark:text-emerald-400">{viewSys.capBalanceadaArr} pousos/h</span>
                   </div>
                 </div>
 
@@ -2641,11 +3154,11 @@ export function MetodologiaModal({
                     <div className="flex justify-between items-center text-sm py-1 border-b border-outline-variant">
                       <span className="text-on-surface-variant font-semibold">Pousos Balanceados:</span>
                       <EditableVar
-                        value={systemResult.capBalanceadaArr}
-                        autoValue={baseSystemResult.capBalanceadaArr}
-                        isManual={'capBalanceadaArr' in manualOverrides}
-                        onChange={val => setOverride('capBalanceadaArr', val)}
-                        onReset={() => setOverride('capBalanceadaArr', null)}
+                        value={viewSys.capBalanceadaArr}
+                        autoValue={baseViewSys.capBalanceadaArr}
+                        isManual={sysKey('capBalanceadaArr') in manualOverrides}
+                        onChange={val => setOverride(sysKey('capBalanceadaArr'), val)}
+                        onReset={() => setOverride(sysKey('capBalanceadaArr'), null)}
                         unit="A"
                         decimals={0}
                         step={1}
@@ -2654,37 +3167,37 @@ export function MetodologiaModal({
                     <div className="flex justify-between items-center text-sm py-1 border-b border-outline-variant">
                       <span className="text-on-surface-variant font-semibold">Decolagens Balanceadas:</span>
                       <EditableVar
-                        value={systemResult.capBalanceadaDep}
-                        autoValue={baseSystemResult.capBalanceadaDep}
-                        isManual={'capBalanceadaDep' in manualOverrides}
-                        onChange={val => setOverride('capBalanceadaDep', val)}
-                        onReset={() => setOverride('capBalanceadaDep', null)}
+                        value={viewSys.capBalanceadaDep}
+                        autoValue={baseViewSys.capBalanceadaDep}
+                        isManual={sysKey('capBalanceadaDep') in manualOverrides}
+                        onChange={val => setOverride(sysKey('capBalanceadaDep'), val)}
+                        onReset={() => setOverride(sysKey('capBalanceadaDep'), null)}
                         unit="D"
                         decimals={0}
                         step={1}
                       />
                     </div>
                     <div className="flex justify-between items-center text-base py-2 bg-emerald-500/10 px-3 rounded border border-emerald-500/30">
-                      <span className="font-bold text-emerald-300">Csp (Capacidade Sistema de Pistas):</span>
+                      <span className="font-bold text-emerald-700 dark:text-emerald-300">Csp (Capacidade Sistema de Pistas):</span>
                       <EditableVar
-                        value={systemResult.cspBalanceada}
-                        autoValue={baseSystemResult.cspBalanceada}
-                        isManual={'cspBalanceada' in manualOverrides}
-                        onChange={val => setOverride('cspBalanceada', val)}
-                        onReset={() => setOverride('cspBalanceada', null)}
+                        value={viewSys.cspBalanceada}
+                        autoValue={baseViewSys.cspBalanceada}
+                        isManual={sysKey('cspBalanceada') in manualOverrides}
+                        onChange={val => setOverride(sysKey('cspBalanceada'), val)}
+                        onReset={() => setOverride(sysKey('cspBalanceada'), null)}
                         unit="mov/h"
                         decimals={0}
                         step={1}
                       />
                     </div>
-                    <div className="flex justify-between items-center text-xs py-1.5 px-3 bg-blue-500/10 rounded border border-blue-500/20 text-blue-300">
+                    <div className="flex justify-between items-center text-xs py-1.5 px-3 bg-blue-500/10 rounded border border-blue-500/20 text-blue-700 dark:text-blue-300">
                       <span>80% da CSP (Planejamento ATFM):</span>
                       <EditableVar
-                        value={systemResult.csp80Percent}
-                        autoValue={baseSystemResult.csp80Percent}
-                        isManual={'csp80Percent' in manualOverrides}
-                        onChange={val => setOverride('csp80Percent', val)}
-                        onReset={() => setOverride('csp80Percent', null)}
+                        value={viewSys.csp80Percent}
+                        autoValue={baseViewSys.csp80Percent}
+                        isManual={sysKey('csp80Percent') in manualOverrides}
+                        onChange={val => setOverride(sysKey('csp80Percent'), val)}
+                        onReset={() => setOverride(sysKey('csp80Percent'), null)}
                         unit="mov/h"
                         decimals={1}
                         step={0.5}
@@ -2702,7 +3215,7 @@ export function MetodologiaModal({
                     TABELA DE PARES ORDENADOS DA CAPACIDADE DINÂMICA (A, D)
                   </h3>
                   <span className="text-xs font-data-mono text-on-surface-variant">
-                    Borda destacada marca a capacidade balanceada ({systemResult.capBalanceadaArr}, {systemResult.capBalanceadaDep})
+                    Borda destacada marca a capacidade balanceada ({viewSys.capBalanceadaArr}, {viewSys.capBalanceadaDep})
                   </span>
                 </div>
 
@@ -2710,10 +3223,10 @@ export function MetodologiaModal({
                   <table className="border-collapse text-xs font-data-mono text-center">
                     <tbody>
                       <tr className="border-b border-outline-variant bg-surface-container-high/60">
-                        {systemResult.paresOrdenados.map((p, i) => (
+                        {viewSys.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-1 font-bold text-emerald-400 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
+                            className={`px-3 py-1 font-bold text-emerald-700 dark:text-emerald-400 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
                               }`}
                           >
                             A
@@ -2721,10 +3234,10 @@ export function MetodologiaModal({
                         ))}
                       </tr>
                       <tr className="border-b border-outline-variant">
-                        {systemResult.paresOrdenados.map((p, i) => (
+                        {viewSys.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-2 font-bold text-emerald-300 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
+                            className={`px-3 py-2 font-bold text-emerald-700 dark:text-emerald-300 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
                               }`}
                           >
                             {p.a}
@@ -2732,10 +3245,10 @@ export function MetodologiaModal({
                         ))}
                       </tr>
                       <tr className="border-b border-outline-variant">
-                        {systemResult.paresOrdenados.map((p, i) => (
+                        {viewSys.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-2 font-bold text-amber-300 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
+                            className={`px-3 py-2 font-bold text-amber-800 dark:text-amber-300 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20 text-base' : ''
                               }`}
                           >
                             {p.d}
@@ -2743,10 +3256,10 @@ export function MetodologiaModal({
                         ))}
                       </tr>
                       <tr className="bg-surface-container-high/60">
-                        {systemResult.paresOrdenados.map((p, i) => (
+                        {viewSys.paresOrdenados.map((p, i) => (
                           <td
                             key={i}
-                            className={`px-3 py-1 font-bold text-amber-400 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
+                            className={`px-3 py-1 font-bold text-amber-800 dark:text-amber-400 border-r border-outline-variant ${p.isBalanced ? 'border-2 border-primary bg-emerald-500/20' : ''
                               }`}
                           >
                             D
@@ -2773,11 +3286,11 @@ export function MetodologiaModal({
               <div className="bg-surface-container border border-amber-500/40 p-5 rounded-xl shadow-sm space-y-4">
                 <div className="flex items-center justify-between pb-3 border-b border-outline-variant">
                   <div className="flex items-center gap-3">
-                    <div className="p-2 bg-amber-500/20 text-amber-300 rounded-lg">
+                    <div className="p-2 bg-amber-500/20 text-amber-800 dark:text-amber-300 rounded-lg">
                       <Construction size={22} />
                     </div>
                     <div>
-                      <h3 className="font-label-caps text-base font-bold text-amber-300">
+                      <h3 className="font-label-caps text-base font-bold text-amber-800 dark:text-amber-300">
                         ESTUDO DE REDUÇÃO DE CAPACIDADE DEVIDO A OBRAS
                       </h3>
                       <p className="text-xs text-on-surface-variant font-body-md">
@@ -2787,7 +3300,7 @@ export function MetodologiaModal({
                   </div>
                   <div className="text-right">
                     <span className="text-[11px] font-label-caps text-on-surface-variant block">IMPACTO NO CSP</span>
-                    <span className="text-xl font-data-mono font-bold text-rose-400">
+                    <span className="text-xl font-data-mono font-bold text-rose-700 dark:text-rose-400">
                       -{obrasResult.perdaCapacidadeTotal} mov/h (
                       {systemResult.cspBalanceada > 0
                         ? ((obrasResult.perdaCapacidadeTotal / systemResult.cspBalanceada) * 100).toFixed(1)
@@ -2815,13 +3328,27 @@ export function MetodologiaModal({
                       <span className="text-xs font-data-mono text-on-surface-variant">nós (kt)</span>
                     </div>
 
+                    {/* Tempo do backtrack */}
+                    <div className="flex items-center gap-2" title="Tempo médio acrescido quando a operação exige o giro de 180° na pista (backtrack). Valor de referência: 25 s – ajuste com dado local se houver.">
+                      <span className="text-xs font-label-caps font-bold text-primary">BACKTRACK (180°):</span>
+                      <input
+                        type="number"
+                        step={1}
+                        min={0}
+                        value={obrasConfig.backtrackSec ?? BACKTRACK_PADRAO_SEC}
+                        onChange={e => setObrasConfig({ ...obrasConfig, backtrackSec: Math.max(0, parseFloat(e.target.value) || 0) })}
+                        className="w-16 px-2.5 py-1 font-data-mono text-xs font-bold rounded border border-outline-variant bg-surface-container text-primary"
+                      />
+                      <span className="text-xs font-data-mono text-on-surface-variant">s</span>
+                    </div>
+
                     {/* Cabeceira de Referência */}
                     <div className="flex items-center gap-2">
-                      <span className="text-xs font-label-caps font-bold text-amber-300">CABECEIRA REFERÊNCIA:</span>
+                      <span className="text-xs font-label-caps font-bold text-amber-800 dark:text-amber-300">CABECEIRA REFERÊNCIA:</span>
                       <select
                         value={obrasConfig.referenceRwyId || studyRunways[0]?.id || ''}
                         onChange={e => setObrasConfig({ ...obrasConfig, referenceRwyId: e.target.value })}
-                        className="px-2.5 py-1 text-xs font-data-mono font-bold rounded border border-amber-500/40 bg-surface-container text-amber-300 cursor-pointer"
+                        className="px-2.5 py-1 text-xs font-data-mono font-bold rounded border border-amber-500/40 bg-surface-container text-amber-800 dark:text-amber-300 cursor-pointer"
                       >
                         {studyRunways.map(r => (
                           <option key={r.id} value={r.id}>
@@ -2842,7 +3369,7 @@ export function MetodologiaModal({
                         <button
                           type="button"
                           onClick={() => mirrorReferenceToOpposite(currentRef.id)}
-                          className="px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-300 border border-amber-500/40 rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
+                          className="px-3 py-1.5 bg-amber-500/15 hover:bg-amber-500/25 text-amber-800 dark:text-amber-300 border border-amber-500/40 rounded-lg text-xs font-label-caps font-bold flex items-center gap-1.5 cursor-pointer transition-colors shadow-sm"
                           title={`Espelha os valores: DEP de ${currentRef.name} vai para ARR de ${opp.name}, e ARR de ${currentRef.name} vai para DEP de ${opp.name}`}
                         >
                           <ArrowRightLeft size={13} />
@@ -2863,7 +3390,7 @@ export function MetodologiaModal({
                     <button
                       type="button"
                       onClick={resetAllDisplacements}
-                      className="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-300 rounded-lg text-xs font-label-caps font-bold border border-rose-500/30 cursor-pointer transition-colors"
+                      className="px-3 py-1.5 bg-rose-500/10 hover:bg-rose-500/20 text-rose-700 dark:text-rose-300 rounded-lg text-xs font-label-caps font-bold border border-rose-500/30 cursor-pointer transition-colors"
                     >
                       Zerar Obras
                     </button>
@@ -2896,14 +3423,14 @@ export function MetodologiaModal({
                               (PU: {(rwy.pu * 100).toFixed(1)}%)
                             </span>
                             {isRef ? (
-                              <span className="px-2 py-0.5 rounded text-[10px] font-bold font-data-mono bg-amber-500/20 text-amber-300 border border-amber-500/40">
+                              <span className="px-2 py-0.5 rounded text-[10px] font-bold font-data-mono bg-amber-500/20 text-amber-800 dark:text-amber-300 border border-amber-500/40">
                                 REFERÊNCIA
                               </span>
                             ) : (
                               <button
                                 type="button"
                                 onClick={() => setObrasConfig(prev => ({ ...prev, referenceRwyId: rwy.id }))}
-                                className="text-[10px] font-label-caps text-on-surface-variant hover:text-amber-300 underline cursor-pointer"
+                                className="text-[10px] font-label-caps text-on-surface-variant hover:text-amber-800 dark:hover:text-amber-300 underline cursor-pointer"
                               >
                                 Tornar Referência
                               </button>
@@ -2914,7 +3441,7 @@ export function MetodologiaModal({
                             <button
                               type="button"
                               onClick={() => mirrorReferenceToOpposite(rwy.id)}
-                              className="text-[10px] font-label-caps font-bold text-amber-400 hover:text-amber-300 flex items-center gap-1 cursor-pointer"
+                              className="text-[10px] font-label-caps font-bold text-amber-800 dark:text-amber-400 hover:text-amber-800 dark:hover:text-amber-300 flex items-center gap-1 cursor-pointer"
                               title={`Espelha na oposta ${opp.name}: DEP desta → ARR da oposta, ARR desta → DEP da oposta`}
                             >
                               <ArrowRightLeft size={11} />
@@ -2939,8 +3466,17 @@ export function MetodologiaModal({
                               />
                               <span className="text-xs font-data-mono text-on-surface-variant">metros</span>
                             </div>
-                            <div className="text-[11px] font-data-mono text-emerald-400">
-                              Acréscimo no α: +{tempoArrSec.toFixed(2)}s
+                            <label className="flex items-center gap-1.5 text-[11px] font-data-mono text-on-surface cursor-pointer mb-1">
+                              <input
+                                type="checkbox"
+                                className="accent-amber-600 w-3.5 h-3.5 cursor-pointer"
+                                checked={Boolean(disp.backtrackArr)}
+                                onChange={e => updateRwyDisp(rwy.id, { backtrackArr: e.target.checked })}
+                              />
+                              Backtrack (giro de 180° na pista) +{obrasConfig.backtrackSec ?? BACKTRACK_PADRAO_SEC}s
+                            </label>
+                            <div className="text-[11px] font-data-mono text-emerald-700 dark:text-emerald-400">
+                              Acréscimo no α: +{(tempoArrSec + (disp.backtrackArr ? (obrasConfig.backtrackSec ?? BACKTRACK_PADRAO_SEC) : 0)).toFixed(2)}s
                             </div>
                           </div>
 
@@ -2959,8 +3495,17 @@ export function MetodologiaModal({
                               />
                               <span className="text-xs font-data-mono text-on-surface-variant">metros</span>
                             </div>
-                            <div className="text-[11px] font-data-mono text-amber-400">
-                              Acréscimo no β: +{tempoDepSec.toFixed(2)}s
+                            <label className="flex items-center gap-1.5 text-[11px] font-data-mono text-on-surface cursor-pointer mb-1">
+                              <input
+                                type="checkbox"
+                                className="accent-amber-600 w-3.5 h-3.5 cursor-pointer"
+                                checked={Boolean(disp.backtrackDep)}
+                                onChange={e => updateRwyDisp(rwy.id, { backtrackDep: e.target.checked })}
+                              />
+                              Backtrack (giro de 180° na pista) +{obrasConfig.backtrackSec ?? BACKTRACK_PADRAO_SEC}s
+                            </label>
+                            <div className="text-[11px] font-data-mono text-amber-700 dark:text-amber-400">
+                              Acréscimo no β: +{(tempoDepSec + (disp.backtrackDep ? (obrasConfig.backtrackSec ?? BACKTRACK_PADRAO_SEC) : 0)).toFixed(2)}s
                             </div>
                           </div>
                         </div>
@@ -2982,11 +3527,11 @@ export function MetodologiaModal({
                         <th className="py-2.5 px-3 text-left">PISTA</th>
                         <th className="py-2.5 px-3">DESLOC. ARR</th>
                         <th className="py-2.5 px-3">α ORIGINAL</th>
-                        <th className="py-2.5 px-3 text-rose-300">α COM OBRA</th>
+                        <th className="py-2.5 px-3 text-rose-700 dark:text-rose-300">α COM OBRA</th>
                         <th className="py-2.5 px-3">CAP. ARR</th>
                         <th className="py-2.5 px-3">DESLOC. DEP</th>
                         <th className="py-2.5 px-3">β ORIGINAL</th>
-                        <th className="py-2.5 px-3 text-rose-300">β COM OBRA</th>
+                        <th className="py-2.5 px-3 text-rose-700 dark:text-rose-300">β COM OBRA</th>
                         <th className="py-2.5 px-3">CAP. DEP</th>
                       </tr>
                     </thead>
@@ -2994,21 +3539,21 @@ export function MetodologiaModal({
                       {obrasResult.runwaysReduzidas.map(r => (
                         <tr key={r.runwayId} className="hover:bg-surface-container-high/30">
                           <td className="py-2.5 px-3 text-left font-bold text-primary">{r.runwayName}</td>
-                          <td className="py-2.5 px-3 text-emerald-400 font-semibold">{r.distanciaArrMetros}m (+{r.tempoAdicionalArrSec.toFixed(1)}s)</td>
+                          <td className="py-2.5 px-3 text-emerald-700 dark:text-emerald-400 font-semibold">{r.distanciaArrMetros}m (+{r.tempoAdicionalArrSec.toFixed(1)}s)</td>
                           <td className="py-2.5 px-3">{r.alphaOriginalSec.toFixed(1)}s</td>
-                          <td className="py-2.5 px-3 font-bold text-rose-400">
+                          <td className="py-2.5 px-3 font-bold text-rose-700 dark:text-rose-400">
                             {r.alphaReduzidoSec.toFixed(1)}s ({r.alphaReduzidoMin.toFixed(2)}m)
                           </td>
                           <td className="py-2.5 px-3 font-semibold">
-                            {r.capArrOriginal} → <span className="text-rose-400 font-bold">{r.capArrReduzida}</span>
+                            {r.capArrOriginal} → <span className="text-rose-700 dark:text-rose-400 font-bold">{r.capArrReduzida}</span>
                           </td>
-                          <td className="py-2.5 px-3 text-amber-400 font-semibold">{r.distanciaDepMetros}m (+{r.tempoAdicionalDepSec.toFixed(1)}s)</td>
+                          <td className="py-2.5 px-3 text-amber-800 dark:text-amber-400 font-semibold">{r.distanciaDepMetros}m (+{r.tempoAdicionalDepSec.toFixed(1)}s)</td>
                           <td className="py-2.5 px-3">{r.betaOriginalSec.toFixed(1)}s</td>
-                          <td className="py-2.5 px-3 font-bold text-rose-400">
+                          <td className="py-2.5 px-3 font-bold text-rose-700 dark:text-rose-400">
                             {r.betaReduzidoSec.toFixed(1)}s ({r.betaReduzidoMin.toFixed(2)}m)
                           </td>
                           <td className="py-2.5 px-3 font-semibold">
-                            {r.capDepOriginal} → <span className="text-rose-400 font-bold">{r.capDepReduzida}</span>
+                            {r.capDepOriginal} → <span className="text-rose-700 dark:text-rose-400 font-bold">{r.capDepReduzida}</span>
                           </td>
                         </tr>
                       ))}
@@ -3018,17 +3563,17 @@ export function MetodologiaModal({
 
                 <div className="p-4 bg-rose-500/10 border border-rose-500/30 rounded-xl flex items-center justify-between font-data-mono flex-wrap gap-3">
                   <div>
-                    <span className="font-label-caps text-xs text-rose-300 font-bold block">
+                    <span className="font-label-caps text-xs text-rose-700 dark:text-rose-300 font-bold block">
                       NOVA CAPACIDADE BALANCEADA COM OBRAS:
                     </span>
-                    <span className="text-2xl font-bold text-rose-400">
+                    <span className="text-2xl font-bold text-rose-700 dark:text-rose-400">
                       {obrasResult.cspBalanceada} mov/h (A={obrasResult.capBalanceadaArr}, D={obrasResult.capBalanceadaDep})
                     </span>
                   </div>
                   <div className="text-right">
                     <span className="text-xs text-on-surface-variant block">Capacidade Pré-Obras:</span>
                     <span className="text-lg font-bold text-primary">{systemResult.cspBalanceada} mov/h</span>
-                    <span className="text-xs text-rose-400 block font-bold">
+                    <span className="text-xs text-rose-700 dark:text-rose-400 block font-bold">
                       Redução: -{obrasResult.perdaCapacidadeTotal} mov/h (
                       {systemResult.cspBalanceada > 0
                         ? ((obrasResult.perdaCapacidadeTotal / systemResult.cspBalanceada) * 100).toFixed(1)
@@ -3062,7 +3607,7 @@ export function MetodologiaModal({
                 </div>
                 <div className="text-right">
                   <span className="text-xs font-label-caps text-on-surface-variant block">CAPACIDADE BALANCEADA RECOMENDADA</span>
-                  <span className="text-3xl font-data-mono font-bold text-emerald-400">
+                  <span className="text-3xl font-data-mono font-bold text-emerald-700 dark:text-emerald-400">
                     {systemResult.cspBalanceada} <span className="text-sm">mov/h</span>
                   </span>
                 </div>
@@ -3075,21 +3620,21 @@ export function MetodologiaModal({
                   </h4>
                   <div className="flex justify-between py-1.5 border-b border-outline-variant/60">
                     <span>α Médio Ponderado:</span>
-                    <span className="font-bold text-emerald-400">{systemResult.alphaGlobalSec.toFixed(1)}s ({systemResult.alphaGlobalMin.toFixed(2)}m)</span>
+                    <span className="font-bold text-emerald-700 dark:text-emerald-400">{systemResult.alphaGlobalSec.toFixed(1)}s ({systemResult.alphaGlobalMin.toFixed(2)}m)</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-outline-variant/60">
                     <span>β Médio Ponderado:</span>
-                    <span className="font-bold text-amber-400">{systemResult.betaGlobalSec.toFixed(1)}s ({systemResult.betaGlobalMin.toFixed(2)}m)</span>
+                    <span className="font-bold text-amber-800 dark:text-amber-400">{systemResult.betaGlobalSec.toFixed(1)}s ({systemResult.betaGlobalMin.toFixed(2)}m)</span>
                   </div>
                   <div className="flex justify-between py-1.5 border-b border-outline-variant/60">
                     <span>Buffer 2A1D Médio:</span>
-                    <span className="font-bold text-purple-400">{systemResult.bGlobalSec.toFixed(1)}s ({systemResult.bGlobalMin.toFixed(2)}m)</span>
+                    <span className="font-bold text-purple-700 dark:text-purple-400">{systemResult.bGlobalSec.toFixed(1)}s ({systemResult.bGlobalMin.toFixed(2)}m)</span>
                   </div>
-                  <div className="flex justify-between py-2 bg-emerald-500/10 px-3 rounded text-emerald-300 font-bold">
+                  <div className="flex justify-between py-2 bg-emerald-500/10 px-3 rounded text-emerald-700 dark:text-emerald-300 font-bold">
                     <span>Capacidade Balanceada (A = D):</span>
                     <span>{systemResult.cspBalanceada} mov/h</span>
                   </div>
-                  <div className="flex justify-between py-1.5 bg-blue-500/10 px-3 rounded text-blue-300 font-bold">
+                  <div className="flex justify-between py-1.5 bg-blue-500/10 px-3 rounded text-blue-700 dark:text-blue-300 font-bold">
                     <span>80% da Capacidade (ATFM):</span>
                     <span>{systemResult.csp80Percent.toFixed(1)} mov/h</span>
                   </div>
@@ -3115,8 +3660,8 @@ export function MetodologiaModal({
                         <tr key={rc.runwayId}>
                           <td className="py-2 text-left font-bold text-primary">{rc.runwayName}</td>
                           <td className="py-2">{(rc.pu * 100).toFixed(0)}%</td>
-                          <td className="py-2 text-emerald-400">{rc.alphaSec.toFixed(1)}</td>
-                          <td className="py-2 text-amber-400">{rc.betaSec.toFixed(1)}</td>
+                          <td className="py-2 text-emerald-700 dark:text-emerald-400">{rc.alphaSec.toFixed(1)}</td>
+                          <td className="py-2 text-amber-800 dark:text-amber-400">{rc.betaSec.toFixed(1)}</td>
                           <td className="py-2 font-bold">{rc.capArrHora}</td>
                           <td className="py-2 font-bold">{rc.capDepHora}</td>
                         </tr>
@@ -3133,362 +3678,271 @@ export function MetodologiaModal({
       </div>
 
       {/* MODAL DE CUSTOMIZAÇÃO DO AERÓDROMO E CABECEIRAS */}
-      {showConfigModal && (
-        <div className="fixed inset-0 z-60 bg-black/80 flex items-center justify-center p-4">
-          <div className="bg-surface border border-outline-variant rounded-2xl w-full max-w-xl p-6 shadow-2xl space-y-5">
-            <div className="flex items-center justify-between pb-3 border-b border-outline-variant">
-              <h3 className="font-label-caps text-base font-bold text-primary flex items-center gap-2">
-                <Settings size={18} />
-                CUSTOMIZAR AERÓDROMO E CABECEIRAS DO ESTUDO
-              </h3>
-              <button
-                onClick={() => setShowConfigModal(false)}
-                className="p-1 hover:bg-surface-container-high rounded text-on-surface-variant cursor-pointer"
-              >
-                <X size={18} />
-              </button>
-            </div>
-
-            <div className="space-y-4 text-xs font-data-mono">
-              <div className="grid grid-cols-3 gap-3">
+      {showConfigModal && (() => {
+        // Somas de PU: por pista física (pistas independentes) ou do aeródromo todo
+        const grupos = Array.from(new Set(studyRunways.map(r => pistaDe[r.id] || r.id)));
+        const cfgTabs: Array<{ key: 'AD' | 'RWY' | 'FAF'; label: string; icon: React.ReactNode; alerta?: boolean }> = [
+          { key: 'AD', label: 'Aeródromo', icon: <Settings size={14} /> },
+          { key: 'RWY', label: 'Cabeceiras e pistas', icon: <Layers size={14} /> },
+          { key: 'FAF', label: 'Aproximação final', icon: <MapPin size={14} /> }
+        ];
+        const inputCls = 'px-2.5 py-1.5 rounded-md border border-outline-variant bg-surface-container-lowest text-on-surface font-data-mono text-xs focus:outline-none focus:ring-2 focus:ring-primary/40';
+        const labelCls = 'font-label-caps text-[11px] font-bold text-on-surface-variant block mb-1';
+        return (
+          <div className="fixed inset-0 z-60 bg-black/70 flex items-center justify-center p-4" onClick={() => setShowConfigModal(false)}>
+            <div
+              className="bg-surface border border-outline-variant rounded-2xl w-full max-w-2xl shadow-2xl flex flex-col max-h-[90vh]"
+              onClick={e => e.stopPropagation()}
+            >
+              {/* Cabeçalho */}
+              <div className="flex items-center justify-between px-6 pt-5 pb-3">
                 <div>
-                  <label className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                    CÓDIGO ICAO:
-                  </label>
-                  <input
-                    type="text"
-                    maxLength={4}
-                    value={icao}
-                    onChange={e => setIcao(e.target.value.toUpperCase())}
-                    className="w-full px-3 py-2 font-bold text-base rounded border border-outline-variant bg-surface-container text-primary"
-                  />
-                </div>
-                <div className="col-span-2">
-                  <label className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                    NOME DO AEROPORTO:
-                  </label>
-                  <input
-                    type="text"
-                    value={nomeAeroporto}
-                    onChange={e => setNomeAeroporto(e.target.value)}
-                    className="w-full px-3 py-2 rounded border border-outline-variant bg-surface-container text-on-surface"
-                  />
-                </div>
-              </div>
-
-              <div>
-                <label className="font-label-caps text-[11px] text-on-surface-variant font-bold block mb-1">
-                  DESIGNAÇÃO DO SISTEMA DE PISTAS (ex: 07/25, 17R/35L):
-                </label>
-                <input
-                  type="text"
-                  value={sistemaPistas}
-                  onChange={e => setSistemaPistas(e.target.value)}
-                  className="w-full px-3 py-2 rounded border border-outline-variant bg-surface-container text-on-surface"
-                />
-              </div>
-
-              {/* Gerenciador de Cabeceiras */}
-              <div className="pt-2 border-t border-outline-variant">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="font-label-caps text-xs font-bold text-primary">
-                    CABECEIRAS ATIVAS E UTILIZAÇÃO (PU):
-                  </span>
-                  <button
-                    type="button"
-                    onClick={handleDividePuEqually}
-                    className="text-[11px] font-label-caps font-bold text-amber-500 hover:text-amber-400 underline cursor-pointer"
-                    title="Distribui o PU igualmente entre todas as cabeceiras ativas"
-                  >
-                    Dividir Igualmente
-                  </button>
-                </div>
-
-                <div className="space-y-2 max-h-[160px] overflow-y-auto pr-1">
-                  {studyRunways.map(rwy => (
-                    <div
-                      key={rwy.id}
-                      className="flex items-center justify-between gap-3 p-2 bg-surface-container-lowest border border-outline-variant rounded-lg"
-                    >
-                      <span className="font-bold text-primary shrink-0">{rwy.name}</span>
-                      <div className="flex items-center gap-1.5 ml-auto">
-                        <span className="text-[11px] text-on-surface-variant font-data-mono">PU:</span>
-                        <input
-                          type="number"
-                          step={0.1}
-                          min={0}
-                          max={100}
-                          value={Number((rwy.pu * 100).toFixed(2))}
-                          onChange={e => handleUpdateRunwayPu(rwy.id, parseFloat(e.target.value) || 0)}
-                          className="w-20 px-2 py-1 font-data-mono text-xs font-bold text-right rounded border border-outline-variant bg-surface-container text-primary"
-                        />
-                        <span className="text-xs text-on-surface-variant font-data-mono">%</span>
-                      </div>
-                      <button
-                        onClick={() => handleRemoveRunway(rwy.id)}
-                        className="p-1 hover:bg-rose-500/20 text-rose-400 rounded cursor-pointer shrink-0"
-                        title="Remover cabeceira"
-                      >
-                        <Trash2 size={14} />
-                      </button>
-                    </div>
-                  ))}
-                </div>
-
-                {/* Soma total do PU */}
-                {(() => {
-                  const totalPuPct = studyRunways.reduce((sum, r) => sum + r.pu * 100, 0);
-                  const is100 = Math.abs(totalPuPct - 100) < 0.1;
-                  return (
-                    <div className="flex items-center justify-between text-[11px] font-data-mono px-1 pt-1.5 text-on-surface-variant">
-                      <span>Total dos PUs:</span>
-                      <span className={`font-bold ${is100 ? 'text-emerald-400' : 'text-amber-400'}`}>
-                        {totalPuPct.toFixed(1)}% {is100 ? '✓' : '(deve somar 100%)'}
-                      </span>
-                    </div>
-                  );
-                })()}
-
-                <div className="flex items-center gap-2 mt-3">
-                  <input
-                    type="text"
-                    placeholder="Nova cabeceira (ex: 07, 25, 09L)..."
-                    value={newRwyName}
-                    onChange={e => setNewRwyName(e.target.value)}
-                    className="flex-1 px-3 py-1.5 rounded border border-outline-variant bg-surface-container text-xs"
-                  />
-                  <div className="flex items-center gap-1 shrink-0">
-                    <input
-                      type="number"
-                      step={0.1}
-                      min={0}
-                      max={100}
-                      placeholder="PU %"
-                      value={newRwyPu}
-                      onChange={e => setNewRwyPu(e.target.value)}
-                      className="w-16 px-2 py-1.5 font-data-mono text-xs rounded border border-outline-variant bg-surface-container text-right"
-                    />
-                    <span className="text-xs text-on-surface-variant font-data-mono">%</span>
-                  </div>
-                  <button
-                    onClick={handleAddRunway}
-                    className="px-3 py-1.5 bg-primary text-on-primary rounded text-xs font-label-caps font-bold cursor-pointer shrink-0"
-                  >
-                    + ADICIONAR
-                  </button>
-                </div>
-              </div>
-
-              {/* CONFIGURAÇÃO DO MIX DE AERONAVES (BASELINE) */}
-              <div className="pt-3 border-t border-outline-variant space-y-2">
-                <div className="flex items-center justify-between flex-wrap gap-2">
-                  <div>
-                    <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-1.5">
-                      <Layers size={14} className="text-primary" />
-                      MIX DE AERONAVES BASELINE / PADRÃO (%):
-                    </span>
-                    <p className="text-[10px] text-on-surface-variant font-data-mono mt-0.5">
-                      Defina a proporção padrão (%) das 4 esteiras para estudos sem coletas. Ao importar uma planilha, o mix é calculado automaticamente.
-                    </p>
-                  </div>
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setConfiguredBaselineMix({ super: 0, h: 0, m: 0, l: 0 })}
-                      className="px-2 py-0.5 text-[10px] font-data-mono text-on-surface-variant hover:text-error hover:bg-surface-container rounded border border-outline-variant transition-colors cursor-pointer"
-                      title="Zerar todos os valores do mix"
-                    >
-                      Zerar Mix
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setConfiguredBaselineMix({ super: 0, h: 0, m: 0.70, l: 0.30 })}
-                      className="px-2 py-0.5 text-[10px] font-data-mono text-primary hover:bg-surface-container rounded border border-primary/30 transition-colors cursor-pointer"
-                      title="Preencher padrão aviação comercial (70% M / 30% L)"
-                    >
-                      Comercial (70/30)
-                    </button>
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-                  {(['super', 'h', 'm', 'l'] as const).map(wKey => {
-                    const label = wKey.toUpperCase();
-                    const valPct = Number((configuredBaselineMix[wKey] * 100).toFixed(2));
-                    return (
-                      <div key={wKey} className="p-2.5 rounded-lg border border-outline-variant bg-surface-container-lowest flex items-center justify-between gap-1">
-                        <span className="font-bold text-xs text-primary">{label}:</span>
-                        <div className="flex items-center gap-1">
-                          <input
-                            type="number"
-                            step={0.1}
-                            min={0}
-                            max={100}
-                            value={valPct}
-                            onChange={e => {
-                              const parsed = parseFloat(e.target.value) || 0;
-                              setConfiguredBaselineMix(prev => ({
-                                ...prev,
-                                [wKey]: parsed / 100
-                              }));
-                            }}
-                            className="w-16 px-1.5 py-0.5 text-right font-data-mono font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
-                          />
-                          <span className="text-xs text-on-surface-variant font-data-mono">%</span>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-
-                {/* Totalizador do Mix */}
-                {(() => {
-                  const totalPct = (configuredBaselineMix.super + configuredBaselineMix.h + configuredBaselineMix.m + configuredBaselineMix.l) * 100;
-                  const is100 = Math.abs(totalPct - 100) < 0.1;
-                  const isZero = totalPct === 0;
-                  return (
-                    <div className="flex items-center justify-between text-[11px] font-data-mono px-1 text-on-surface-variant">
-                      <span>Total do Mix Baseline:</span>
-                      <span className={`font-bold ${isZero ? 'text-on-surface-variant' : is100 ? 'text-emerald-400' : 'text-amber-400'}`}>
-                        {totalPct.toFixed(1)}% {isZero ? '(zerado)' : is100 ? '✓ (100%)' : '(atenção: difere de 100%)'}
-                      </span>
-                    </div>
-                  );
-                })()}
-              </div>
-
-              {/* CONFIGURAÇÃO DOS FIXOS DE APROXIMAÇÃO FINAL (C / TFINAL / VELOCIDADE) */}
-              <div className="pt-3 border-t border-outline-variant space-y-2">
-                <div>
-                  <span className="font-label-caps text-xs font-bold text-primary flex items-center gap-1.5">
-                    <MapPin size={14} className="text-primary" />
-                    CONFIGURAÇÃO DOS FIXOS DE APROXIMAÇÃO FINAL (C / TFINAL):
-                  </span>
-                  <p className="text-[10px] text-on-surface-variant font-data-mono mt-0.5">
-                    Defina a distância (C em NM) e tempo de referência (s) de até 3 fixos. O fixo selecionado determina C e a velocidade média das aeronaves até o final dos cálculos.
+                  <h3 className="font-label-caps text-sm font-bold text-primary">CONFIGURAR AERÓDROMO E PISTAS</h3>
+                  <p className="text-[11px] text-on-surface-variant mt-0.5">
+                    {icao || '—'} · {studyRunways.length} {studyRunways.length === 1 ? 'cabeceira' : 'cabeceiras'} · C = {activeFafDistNm} NM ({selectedFaf === 'FAF' ? 'FAF (OM/THR)' : selectedFaf})
                   </p>
                 </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-                  {(['FAF2', 'FAF1', 'FAF'] as const).map(fKey => {
-                    const cfg = fafConfigs[fKey];
-                    const isSelected = selectedFaf === fKey;
-                    const dist = typeof cfg.distNm === 'number' ? cfg.distNm : 0;
-                    const tempo = typeof cfg.tempoSec === 'number' ? cfg.tempoSec : 0;
-                    const refSpeed = dist > 0 && tempo > 0 ? Math.round((dist * 3600) / tempo) : null;
-
-                    return (
-                      <div
-                        key={fKey}
-                        onClick={() => setSelectedFaf(fKey)}
-                        className={`p-3 rounded-xl border transition-all cursor-pointer ${
-                          isSelected
-                            ? 'bg-primary/10 border-primary shadow-xs ring-1 ring-primary/40'
-                            : 'bg-surface-container-lowest border-outline-variant/60 hover:border-outline-variant'
-                        }`}
-                      >
-                        <div className="flex items-center justify-between mb-2">
-                          <label className="flex items-center gap-1.5 cursor-pointer font-bold text-xs text-primary">
-                            <input
-                              type="radio"
-                              name="selectedFafConfigModal"
-                              checked={isSelected}
-                              onChange={() => setSelectedFaf(fKey)}
-                              className="accent-primary cursor-pointer w-3.5 h-3.5"
-                            />
-                            <span>{fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}</span>
-                          </label>
-                          {isSelected && (
-                            <span className="px-1.5 py-0.2 rounded text-[9px] font-bold bg-primary text-on-primary">
-                              ATIVO
-                            </span>
-                          )}
-                        </div>
-
-                        <div className="space-y-1.5 text-xs font-data-mono">
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[10px] text-on-surface-variant">Distância (C):</span>
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="number"
-                                step={0.1}
-                                min={0.5}
-                                max={30}
-                                placeholder="ex: 5.0"
-                                value={cfg.distNm}
-                                onClick={e => e.stopPropagation()}
-                                onChange={e => {
-                                  const val = e.target.value === '' ? '' : parseFloat(e.target.value);
-                                  setFafConfigs(prev => ({
-                                    ...prev,
-                                    [fKey]: { ...prev[fKey], distNm: val }
-                                  }));
-                                }}
-                                className="w-16 px-1.5 py-0.5 text-right font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
-                              />
-                              <span className="text-[10px] text-on-surface-variant">NM</span>
-                            </div>
-                          </div>
-
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="text-[10px] text-on-surface-variant">Tempo Padrão:</span>
-                            <div className="flex items-center gap-1">
-                              <input
-                                type="number"
-                                step={1}
-                                min={10}
-                                max={1200}
-                                placeholder="ex: 130"
-                                value={cfg.tempoSec}
-                                onClick={e => e.stopPropagation()}
-                                onChange={e => {
-                                  const val = e.target.value === '' ? '' : parseFloat(e.target.value);
-                                  setFafConfigs(prev => ({
-                                    ...prev,
-                                    [fKey]: { ...prev[fKey], tempoSec: val }
-                                  }));
-                                }}
-                                className="w-16 px-1.5 py-0.5 text-right font-bold text-xs rounded border border-outline-variant bg-surface-container text-primary"
-                              />
-                              <span className="text-[10px] text-on-surface-variant">s</span>
-                            </div>
-                          </div>
-
-                          <div className="pt-1 border-t border-outline-variant/30 flex items-center justify-between text-[10px]">
-                            <span className="text-on-surface-variant">Velocidade Ref:</span>
-                            <span className="font-bold text-emerald-400">
-                              {refSpeed ? `${refSpeed} kt` : '-'}
-                            </span>
-                          </div>
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
+                <button
+                  onClick={() => setShowConfigModal(false)}
+                  className="p-1.5 hover:bg-surface-container-high rounded-lg text-on-surface-variant cursor-pointer"
+                  title="Fechar"
+                >
+                  <X size={18} />
+                </button>
               </div>
 
-              {/* Ações Rápidas */}
-              <div className="pt-3 border-t border-outline-variant flex items-center justify-between">
+              {/* Abas */}
+              <div className="px-6 flex gap-1 border-b border-outline-variant">
+                {cfgTabs.map(t => (
+                  <button
+                    key={t.key}
+                    type="button"
+                    onClick={() => setCfgTab(t.key)}
+                    className={`relative px-3 py-2 text-xs font-bold flex items-center gap-1.5 border-b-2 -mb-px cursor-pointer transition-colors ${cfgTab === t.key
+                      ? 'border-primary text-primary'
+                      : 'border-transparent text-on-surface-variant hover:text-on-surface'}`}
+                  >
+                    {t.icon}
+                    {t.label}
+                    {t.alerta && <span className="w-1.5 h-1.5 rounded-full bg-amber-500" title="PU não soma 100%" />}
+                  </button>
+                ))}
+              </div>
+
+              {/* Conteúdo */}
+              <div className="px-6 py-5 overflow-y-auto text-xs space-y-4 min-h-[260px]">
+                {cfgTab === 'AD' && (
+                  <>
+                    <div className="grid grid-cols-[120px_1fr] gap-3">
+                      <div>
+                        <label className={labelCls}>ICAO</label>
+                        <input
+                          type="text"
+                          maxLength={4}
+                          value={icao}
+                          onChange={e => setIcao(e.target.value.toUpperCase())}
+                          className={`${inputCls} w-full font-bold text-sm uppercase`}
+                        />
+                      </div>
+                      <div>
+                        <label className={labelCls}>Nome do aeródromo</label>
+                        <input type="text" value={nomeAeroporto} onChange={e => setNomeAeroporto(e.target.value)} className={`${inputCls} w-full`} />
+                      </div>
+                    </div>
+                    <div>
+                      <label className={labelCls}>Sistema de pistas (como aparece nos relatórios)</label>
+                      <input
+                        type="text"
+                        value={sistemaPistas}
+                        placeholder="ex.: 13/31 ou 09L/27R e 09R/27L"
+                        onChange={e => setSistemaPistas(e.target.value)}
+                        className={`${inputCls} w-full`}
+                      />
+                    </div>
+                    <p className="text-[11px] text-on-surface-variant">
+                      O mix de aeronaves e o PU das cabeceiras são informados na aba <strong>Mix &amp; PU</strong>.
+                    </p>
+                  </>
+                )}
+
+                {cfgTab === 'RWY' && (
+                  <>
+                    <div className="rounded-lg border border-outline-variant overflow-hidden">
+                      <table className="w-full text-xs font-data-mono">
+                        <thead>
+                          <tr className="bg-surface-container text-on-surface-variant font-label-caps text-[10px]">
+                            <th className="text-left px-3 py-2">CABECEIRA</th>
+                            <th className="text-left px-3 py-2" title="Cabeceiras com a mesma pista física são ponderadas juntas pelo PU">PISTA FÍSICA</th>
+                            <th className="w-24" />
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-outline-variant/60">
+                          {studyRunways.map(rwy => (
+                            <tr key={rwy.id}>
+                              <td className="px-3 py-1.5 font-bold text-primary">{rwy.name}</td>
+                              <td className="px-3 py-1.5">
+                                <input
+                                  type="text"
+                                  value={pistaManual[rwy.id] ?? ''}
+                                  placeholder={pistaDe[rwy.id]}
+                                  onChange={e => setPistaManual(prev => ({ ...prev, [rwy.id]: e.target.value.toUpperCase() }))}
+                                  className={`${inputCls} w-28`}
+                                />
+                              </td>
+                              <td className="px-3 py-1.5 text-right">
+                                <button
+                                  onClick={() => handleRemoveRunway(rwy.id)}
+                                  className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold text-rose-700 dark:text-rose-300 hover:bg-rose-500/15 cursor-pointer"
+                                  title={`Remover a ${rwy.name} do estudo`}
+                                >
+                                  <Trash2 size={13} /> Remover
+                                </button>
+                              </td>
+                            </tr>
+                          ))}
+                          <tr className="bg-surface-container-low/60">
+                            <td className="px-3 py-1.5" colSpan={2}>
+                              <input
+                                type="text"
+                                placeholder="Nova cabeceira (ex.: 07, 25, 09L)"
+                                value={newRwyName}
+                                onChange={e => setNewRwyName(e.target.value)}
+                                onKeyDown={e => { if (e.key === 'Enter') handleAddRunway(); }}
+                                className={`${inputCls} w-full`}
+                              />
+                            </td>
+                            <td className="px-3 py-1.5 text-right">
+                              <button
+                                onClick={handleAddRunway}
+                                disabled={!newRwyName.trim()}
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded-md text-[11px] font-bold bg-primary text-on-primary disabled:opacity-40 cursor-pointer"
+                              >
+                                <Plus size={13} /> Adicionar
+                              </button>
+                            </td>
+                          </tr>
+                        </tbody>
+                      </table>
+                    </div>
+                    <p className="text-[11px] text-on-surface-variant">
+                      A pista física é sugerida pela cabeceira oposta (13 → 13/31); altere só se precisar.
+                    </p>
+
+                    <div>
+                      <span className={labelCls}>Operação entre pistas</span>
+                      <div className="grid grid-cols-2 gap-2">
+                        {([
+                          ['INDEPENDENTES', 'Independentes', 'Cada pista é calculada com o PU das suas cabeceiras. A capacidade do sistema é a soma das pistas.'],
+                          ['DEPENDENTES', 'Dependentes', 'Todas as cabeceiras entram numa única ponderação pelo PU, como se fossem uma pista só.']
+                        ] as Array<[ModoSistema, string, string]>).map(([m, titulo, desc]) => (
+                          <label
+                            key={m}
+                            className={`p-3 rounded-lg border cursor-pointer transition-colors ${modoSistema === m
+                              ? 'border-primary bg-primary/5'
+                              : 'border-outline-variant hover:border-outline'} ${grupos.length <= 1 ? 'opacity-60' : ''}`}
+                          >
+                            <div className="flex items-center gap-2 font-bold text-primary">
+                              <input
+                                type="radio"
+                                name="modoSistemaCfg"
+                                checked={modoSistema === m}
+                                onChange={() => setModoSistema(m)}
+                                className="accent-primary w-3.5 h-3.5"
+                              />
+                              {titulo}
+                            </div>
+                            <p className="text-[11px] text-on-surface-variant mt-1 leading-snug">{desc}</p>
+                          </label>
+                        ))}
+                      </div>
+                      {grupos.length <= 1 && (
+                        <p className="text-[11px] text-on-surface-variant mt-1.5">Só faz diferença com mais de uma pista física.</p>
+                      )}
+                    </div>
+                  </>
+                )}
+
+                {cfgTab === 'FAF' && (
+                  <>
+                    <p className="text-[11px] text-on-surface-variant">
+                      Escolha o fixo usado como referência do TFINAL. A distância dele é o <strong>C</strong> do cálculo e define a velocidade na final.
+                    </p>
+                    <div className="rounded-lg border border-outline-variant overflow-hidden">
+                      <table className="w-full text-xs font-data-mono">
+                        <thead>
+                          <tr className="bg-surface-container text-on-surface-variant font-label-caps text-[10px]">
+                            <th className="w-10" />
+                            <th className="text-left px-3 py-2">FIXO</th>
+                            <th className="text-right px-3 py-2">DISTÂNCIA C</th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-outline-variant/60">
+                          {(['FAF', 'FAF1', 'FAF2'] as const).map(fKey => {
+                            const cfg = fafConfigs[fKey];
+                            const isSel = selectedFaf === fKey;
+                            return (
+                              <tr key={fKey} className={isSel ? 'bg-primary/5' : ''}>
+                                <td className="px-3 py-1.5 text-center">
+                                  <input
+                                    type="radio"
+                                    name="fafCfg"
+                                    checked={isSel}
+                                    onChange={() => setSelectedFaf(fKey)}
+                                    className="accent-primary cursor-pointer w-3.5 h-3.5"
+                                  />
+                                </td>
+                                <td className="px-3 py-1.5 font-bold text-primary cursor-pointer" onClick={() => setSelectedFaf(fKey)}>
+                                  {fKey === 'FAF' ? 'FAF (OM/THR)' : fKey}
+                                  {isSel && <span className="ml-2 px-1.5 py-px rounded text-[9px] bg-primary text-on-primary">EM USO</span>}
+                                </td>
+                                <td className="px-3 py-1.5 text-right">
+                                  <div className="inline-flex items-center gap-1">
+                                    <input
+                                      type="number"
+                                      step={0.1}
+                                      min={0.5}
+                                      max={30}
+                                      placeholder="—"
+                                      value={cfg.distNm}
+                                      onChange={e => {
+                                        const val = e.target.value === '' ? '' : parseFloat(e.target.value);
+                                        setFafConfigs(prev => ({ ...prev, [fKey]: { ...prev[fKey], distNm: val } }));
+                                      }}
+                                      className={`${inputCls} w-20 text-right font-bold`}
+                                    />
+                                    <span className="text-on-surface-variant">NM</span>
+                                  </div>
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </>
+                )}
+              </div>
+
+              {/* Rodapé */}
+              <div className="px-6 py-4 border-t border-outline-variant flex items-center justify-between gap-3">
                 <button
                   onClick={handleImportBaseConfig}
-                  className="text-xs text-primary font-bold underline cursor-pointer hover:text-primary/80 transition-colors"
+                  className="text-[11px] text-on-surface-variant hover:text-primary font-bold cursor-pointer"
+                  title="Copia o aeródromo, as cabeceiras e os fixos configurados na sessão de coleta"
                 >
-                  Importar Configurações da Sessão Atual
+                  Usar configuração da sessão de coleta
+                </button>
+                <button
+                  onClick={() => setShowConfigModal(false)}
+                  className="px-4 py-2 bg-primary text-on-primary font-label-caps text-xs font-bold rounded-lg cursor-pointer"
+                >
+                  CONCLUIR
                 </button>
               </div>
             </div>
-
-            <div className="pt-2 flex justify-end">
-              <button
-                onClick={() => setShowConfigModal(false)}
-                className="px-4 py-2 bg-primary text-on-primary font-label-caps text-xs font-bold rounded-lg cursor-pointer"
-              >
-                CONCLUIR E APLICAR
-              </button>
-            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
 
       {/* MODAL DO RELATÓRIO EXECUTIVO OFICIAL (PARECER TÉCNICO) RENDERIZADO VIA PORTAL */}
       {showParecerModal && typeof document !== 'undefined' && createPortal(
@@ -3503,6 +3957,28 @@ export function MetodologiaModal({
         />,
         document.body
       )}
+    </div>
+  );
+}
+
+// Chave seletora da separação mínima radar na final
+function RadarToggle({ value, onChange }: { value: RadarSeparationNm; onChange: (v: RadarSeparationNm) => void }) {
+  return (
+    <div className="inline-flex items-center gap-1.5 text-[11px] font-data-mono">
+      <span className="font-label-caps font-bold text-on-surface-variant">SEPARAÇÃO RADAR:</span>
+      <div className="inline-flex rounded-lg border border-outline-variant bg-surface-container-lowest p-0.5">
+        {([3, 5] as RadarSeparationNm[]).map(nm => (
+          <button
+            key={nm}
+            type="button"
+            onClick={() => value !== nm && onChange(nm)}
+            className={`px-2.5 py-0.5 rounded-md font-bold cursor-pointer transition-colors ${value === nm ? 'bg-primary text-on-primary' : 'text-on-surface-variant hover:text-on-surface'}`}
+            title={`Regenera a matriz Sij com mínimo de ${nm} NM (edições manuais da Sij são descartadas)`}
+          >
+            {nm} NM
+          </button>
+        ))}
+      </div>
     </div>
   );
 }
@@ -3640,7 +4116,7 @@ export function EditableVar({
             : `Clique para inserir um valor manualmente.`
       }
       className={`group relative inline-flex items-center gap-1 justify-end px-1.5 py-0.5 rounded cursor-pointer transition-all select-none ${isManual
-        ? 'bg-amber-500/20 text-amber-300 font-bold border border-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.25)] hover:bg-amber-500/30'
+        ? 'bg-amber-500/20 text-amber-800 dark:text-amber-300 font-bold border border-amber-400 shadow-[0_0_8px_rgba(245,158,11,0.25)] hover:bg-amber-500/30'
         : hasValue
           ? 'hover:bg-surface-container-high/60 border border-transparent hover:border-outline-variant/60 text-on-surface'
           : 'hover:bg-surface-container-high/40 text-on-surface-variant/40 hover:text-primary border border-dashed border-transparent hover:border-primary/40'
@@ -3666,7 +4142,7 @@ export function EditableVar({
             e.stopPropagation();
             onReset();
           }}
-          className="opacity-60 hover:opacity-100 text-amber-300 hover:text-amber-100 p-0.5 transition-opacity cursor-pointer"
+          className="opacity-60 hover:opacity-100 text-amber-800 dark:text-amber-300 hover:text-amber-800 dark:hover:text-amber-100 p-0.5 transition-opacity cursor-pointer"
           title="Restaurar valor automático (ou clique com botão direito)"
         >
           <RotateCcw size={10} />

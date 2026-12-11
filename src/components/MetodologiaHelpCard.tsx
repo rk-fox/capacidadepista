@@ -59,7 +59,7 @@ export const METODOLOGIA_HELP_DATA: Record<MetodologiaTabKey, HelpSection> = {
     subtitulo: 'Composição da frota por esteira de turbulência e distribuição direcional do uso de pistas',
     fundamentacaoMca: 'MCA 100-26 (Capítulo 4, Itens 4.2 e 4.3), ICA 100-37 (Item 4.4) e OACI Doc 8643',
     comoFunciona: [
-      'Mix de Aeronaves (pi): Classifica a frota que opera no aeródromo nas 4 categorias regulamentares de esteira de turbulência da OACI/DECEA: Super (A), Pesada / Heavy (B/C), Média / Medium (D) e Leve / Light (E). O percentual de cada categoria (pi) determina a probabilidade estatística de sequenciamento entre aeronaves líderes e seguidoras.',
+      'Mix de Aeronaves (pi): Classifica a frota que opera no aeródromo nas 4 categorias de esteira de turbulência da OACI/DECEA: Super (J), Pesada / Heavy (H), Média / Medium (M) e Leve / Light (L). O percentual de cada esteira (pi) determina a probabilidade estatística de sequenciamento entre aeronaves líderes e seguidoras.',
       'Percentual de Utilização de Pistas (PU): Determina a proporção de movimentos que ocorrem em cada cabeceira do aeródromo (por exemplo, 20% na RWY 03 e 80% na RWY 21), condicionada ao vento predominante, procedimentos ATS e perfil de saídas/chegadas.',
       'O PU atua como o fator de ponderação para o cálculo da capacidade global do sistema de pistas na etapa final.'
     ],
@@ -283,7 +283,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
               <span className="font-label-caps text-xs font-bold text-primary tracking-wide">
                 COMO FUNCIONA ESTA ABA? FUNDAMENTAÇÃO MCA 100-26
               </span>
-              <span className="text-[10px] bg-emerald-500/20 text-emerald-300 border border-emerald-500/40 px-2 py-0.2 rounded font-bold font-data-mono">
+              <span className="text-[10px] bg-emerald-500/20 text-emerald-700 dark:text-emerald-300 border border-emerald-500/40 px-2 py-0.2 rounded font-bold font-data-mono">
                 REGULAMENTAR
               </span>
             </div>
@@ -325,7 +325,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
             <ul className="space-y-1.5 text-on-surface-variant pl-1">
               {data.comoFunciona.map((item, idx) => (
                 <li key={idx} className="flex items-start gap-2">
-                  <CheckCircle2 size={13} className="text-emerald-400 shrink-0 mt-0.5" />
+                  <CheckCircle2 size={13} className="text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" />
                   <span>{item}</span>
                 </li>
               ))}
@@ -336,7 +336,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
           {data.formulas.length > 0 && (
             <div>
               <h4 className="font-label-caps text-xs font-bold text-on-surface flex items-center gap-1.5 mb-2">
-                <ShieldCheck size={14} className="text-amber-400" />
+                <ShieldCheck size={14} className="text-amber-800 dark:text-amber-400" />
                 FÓRMULAS MATEMÁTICAS APLICADAS
               </h4>
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
@@ -348,7 +348,7 @@ export function MetodologiaHelpCard({ tabKey, defaultOpen = false }: Metodologia
                     <span className="font-label-caps text-[11px] font-bold text-primary block">
                       {f.nome}:
                     </span>
-                    <div className="px-2 py-1.5 bg-black/40 border border-outline-variant rounded font-data-mono text-[11px] text-amber-300 font-bold overflow-x-auto scrollbar-hide">
+                    <div className="px-2 py-1.5 bg-black/40 border border-outline-variant rounded font-data-mono text-[11px] text-amber-800 dark:text-amber-300 font-bold overflow-x-auto scrollbar-hide">
                       <code>{f.expressao}</code>
                     </div>
                     <p className="text-[11px] text-on-surface-variant leading-tight">
